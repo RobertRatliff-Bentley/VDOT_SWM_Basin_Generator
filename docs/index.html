@@ -8,7 +8,7 @@
 <meta property="og:title" content="VDOT Permanent SWM Basin Generator">
 <meta property="og:description" content="3D stormwater basins in MicroStation, checked against VDOT Drainage Manual Ch. 11.">
 <meta property="og:image" content="img/python_ui.png">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M6 14l16 38 10-24' fill='none' stroke='%23f08a24' stroke-width='9' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M30 52L52 8' stroke='%231f5fa8' stroke-width='9' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" type="image/png" href="img/vdot_logo.png">
 <style>
 :root{
   --bg:#0b1726;--bg2:#0f2033;--panel:#13283f;--line:#21405f;--txt:#e6eef7;--mut:#9fb3c8;
@@ -24,7 +24,7 @@ header.nav{position:sticky;top:0;z-index:20;background:rgba(11,23,38,.88);backdr
 header.nav .wrap{display:flex;align-items:center;gap:22px;height:62px}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;color:var(--txt);white-space:nowrap}
 .brand:hover{text-decoration:none}
-.brand svg{width:30px;height:30px}
+.brand .logo{display:inline-flex;align-items:center;background:#fff;border-radius:8px;padding:4px 9px;height:38px}.brand .logo img{height:28px;width:auto;display:block}
 nav.links{display:flex;gap:18px;margin-left:auto;flex-wrap:wrap}
 nav.links a{color:var(--mut);font-size:15px}nav.links a:hover{color:var(--txt);text-decoration:none}
 .btn{display:inline-flex;align-items:center;gap:8px;padding:11px 20px;border-radius:10px;font-weight:600;border:1px solid transparent;transition:.15s}
@@ -82,7 +82,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
 
 <header class="nav"><div class="wrap">
   <a class="brand" href="#top">
-    <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M6 14l16 38 10-24" fill="none" stroke="#f08a24" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><path d="M30 52L52 8" stroke="#2f7fd8" stroke-width="9" stroke-linecap="round"/></svg>
+    <span class="logo"><img src="img/vdot_logo.png" alt="VDOT"></span>
     SWM Basin Generator
   </a>
   <nav class="links">

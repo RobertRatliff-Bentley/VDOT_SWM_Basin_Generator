@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VDOT Permanent SWM Basin Generator for MicroStation</title>
+<meta name="description" content="Generate 3D VDOT permanent stormwater management basins in MicroStation, checked against VDOT Drainage Manual Chapter 11. Python and native VBA editions.">
+<meta property="og:title" content="VDOT Permanent SWM Basin Generator">
+<meta property="og:description" content="3D stormwater basins in MicroStation, checked against VDOT Drainage Manual Ch. 11.">
+<meta property="og:image" content="img/python_ui.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M6 14l16 38 10-24' fill='none' stroke='%23f08a24' stroke-width='9' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M30 52L52 8' stroke='%231f5fa8' stroke-width='9' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0b1726;--bg2:#0f2033;--panel:#13283f;--line:#21405f;--txt:#e6eef7;--mut:#9fb3c8;
+  --acc:#f08a24;--acc2:#ffb15c;--blue:#2f7fd8;--grn:#4cc36f;--amb:#e3b341;--red:#e5534b;
+  --r:14px;--max:1180px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;font:16px/1.6 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;background:var(--bg);color:var(--txt)}
+a{color:var(--acc2);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 24px}
+header.nav{position:sticky;top:0;z-index:20;background:rgba(11,23,38,.88);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+header.nav .wrap{display:flex;align-items:center;gap:22px;height:62px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;color:var(--txt);white-space:nowrap}
+.brand:hover{text-decoration:none}
+.brand svg{width:30px;height:30px}
+nav.links{display:flex;gap:18px;margin-left:auto;flex-wrap:wrap}
+nav.links a{color:var(--mut);font-size:15px}nav.links a:hover{color:var(--txt);text-decoration:none}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:11px 20px;border-radius:10px;font-weight:600;border:1px solid transparent;transition:.15s}
+.btn:hover{text-decoration:none;transform:translateY(-1px)}
+.btn.pri{background:var(--acc);color:#1a0d00}.btn.pri:hover{background:var(--acc2)}
+.btn.sec{border-color:var(--line);color:var(--txt);background:var(--panel)}.btn.sec:hover{border-color:var(--acc)}
+.hero{padding:72px 0 40px;background:radial-gradient(1100px 500px at 80% -10%,rgba(47,127,216,.28),transparent 60%),radial-gradient(800px 400px at 0% 0%,rgba(240,138,36,.16),transparent 60%)}
+.hero h1{font-size:clamp(32px,4.6vw,54px);line-height:1.1;margin:0 0 16px;letter-spacing:-.5px}
+.hero h1 span{color:var(--acc)}
+.hero p.lead{font-size:19px;color:var(--mut);max-width:760px;margin:0 0 26px}
+.cta{display:flex;gap:12px;flex-wrap:wrap}
+.pills{display:flex;gap:10px;flex-wrap:wrap;margin:26px 0 34px}
+.pill{font-size:13px;font-weight:600;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg2);color:var(--mut)}
+.pill.g{color:var(--grn);border-color:rgba(76,195,111,.45)}.pill.a{color:var(--amb);border-color:rgba(227,179,65,.45)}.pill.o{color:var(--acc);border-color:rgba(240,138,36,.45)}
+.shot{border-radius:var(--r);border:1px solid var(--line);box-shadow:0 30px 80px rgba(0,0,0,.45);width:100%;display:block}
+section{padding:70px 0;border-top:1px solid rgba(33,64,95,.5)}
+h2{font-size:32px;margin:0 0 8px;letter-spacing:-.3px}
+.sub{color:var(--mut);margin:0 0 34px;max-width:780px}
+.grid{display:grid;gap:18px}
+.g3{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.g2{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:22px}
+.card h3{margin:0 0 6px;font-size:18px}
+.card p{margin:0;color:var(--mut);font-size:15px}
+.ico{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;margin-bottom:12px;background:rgba(240,138,36,.14);color:var(--acc);font-size:20px}
+table{width:100%;border-collapse:collapse;font-size:15px;background:var(--panel);border-radius:var(--r);overflow:hidden;border:1px solid var(--line)}
+th,td{padding:12px 16px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:#183352;color:var(--txt);font-weight:600}
+tr:last-child td{border-bottom:none}
+td code,li code,p code{background:#0a1522;border:1px solid var(--line);padding:1px 6px;border-radius:6px;font-size:13.5px;color:var(--acc2)}
+.sw{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;margin-right:8px;border:1px solid rgba(255,255,255,.25)}
+.tag{font-size:12px;font-weight:700;padding:2px 8px;border-radius:6px}
+.tag.ok{background:rgba(76,195,111,.16);color:var(--grn)}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.tabs button{font:inherit;font-weight:600;color:var(--mut);background:var(--bg2);border:1px solid var(--line);padding:8px 16px;border-radius:10px;cursor:pointer}
+.tabs button.on{color:#1a0d00;background:var(--acc);border-color:var(--acc)}
+.gal img{display:none}.gal img.on{display:block}
+.caption{color:var(--mut);font-size:14px;margin-top:10px;text-align:center}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0}
+.steps li{counter-increment:s;position:relative;padding:0 0 14px 44px;color:var(--mut)}
+.steps li:before{content:counter(s);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;background:var(--acc);color:#1a0d00;font-weight:700;display:grid;place-items:center;font-size:14px}
+.steps li b{color:var(--txt)}
+pre{background:#0a1522;border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow:auto;font-size:14px;color:#cfe3f7;margin:10px 0 0}
+.dl{display:flex;align-items:center;gap:16px}
+.dl .ico{margin:0;flex:none}
+.dl div{flex:1}
+.dl small{color:var(--mut)}
+.note{border-left:4px solid var(--amb);background:rgba(227,179,65,.08);padding:16px 20px;border-radius:0 var(--r) var(--r) 0;color:var(--mut)}
+footer{padding:34px 0 50px;color:var(--mut);font-size:14px;border-top:1px solid var(--line)}
+footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+@media (max-width:760px){nav.links{display:none}.g2{grid-template-columns:1fr}th,td{padding:10px}}
+</style>
+</head>
+<body>
+
+<header class="nav"><div class="wrap">
+  <a class="brand" href="#top">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M6 14l16 38 10-24" fill="none" stroke="#f08a24" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><path d="M30 52L52 8" stroke="#2f7fd8" stroke-width="9" stroke-linecap="round"/></svg>
+    SWM Basin Generator
+  </a>
+  <nav class="links">
+    <a href="#features">Features</a><a href="#criteria">VDOT criteria</a><a href="#levels">Levels</a>
+    <a href="#screens">Screenshots</a><a href="#install">Install</a><a href="#download">Download</a>
+    <a href="https://github.com/RobertRatliff-Bentley/VDOT_SWM_Basin_Generator">GitHub</a>
+  </nav>
+</div></header>
+
+<div class="hero" id="top"><div class="wrap">
+  <h1>VDOT Permanent <span>SWM Basin</span> Generator<br>for MicroStation</h1>
+  <p class="lead">Design a permanent stormwater management basin, check it live against VDOT Drainage Manual Chapter 11 (July 2026), and place the full 3D model directly in your DGN, built on the existing contours in your file.</p>
+  <div class="cta">
+    <a class="btn pri" href="#download">&#11015; Download</a>
+    <a class="btn sec" href="https://github.com/RobertRatliff-Bentley/VDOT_SWM_Basin_Generator">View on GitHub</a>
+  </div>
+  <div class="pills">
+    <span class="pill o">MicroStation 2023 / 2024 / 2026</span>
+    <span class="pill">Python (MSPy + PyQt5)</span>
+    <span class="pill">Native VBA</span>
+    <span class="pill g">Live Ch. 11 compliance checks</span>
+    <span class="pill a">HYD_SWM ByLevel levels</span>
+  </div>
+  <img class="shot" src="img/python_ui.png" alt="SWM Basin Generator main window with plan preview">
+</div></div>
+
+<section id="features"><div class="wrap">
+  <h2>What it does</h2>
+  <p class="sub">Enter the hydraulics from your routing. The tool sizes the geometry, checks every rule, and writes intelligent 3D elements with item types.</p>
+  <div class="grid g3">
+    <div class="card"><div class="ico">&#9968;</div><h3>Ground from contours (TIN)</h3><p>Pick an AOI shape. Contours on levels containing <code>CONT</code>, plus terrain models, are triangulated. The basin can be centred, aligned to the long axis, and set with the outlet downhill.</p></div>
+    <div class="card"><div class="ico">&#9638;</div><h3>Full 3D basin</h3><p>Floor, interior slopes, safety bench, embankment, daylight to existing ground, cutoff trench, and transparent WQ / Design / Q100 water surfaces.</p></div>
+    <div class="card"><div class="ico">&#9711;</div><h3>Outlet works</h3><p>An SWM-1 concrete riser with orifices and weir notches, and an RCP barrel with gasketed joints, anti-seep collars, an SWM-DR cradle and outlet riprap.</p></div>
+    <div class="card"><div class="ico">&#10003;</div><h3>Live compliance</h3><p>PASS / WARN / FAIL badges update as you type. Each check cites its Chapter 11 section.</p></div>
+    <div class="card"><div class="ico">&#9776;</div><h3>Calcs &amp; reports</h3><p>Stage-storage, cross section, dimensions, cut/fill volumes, a placeable calculation table, and an HTML report export.</p></div>
+    <div class="card"><div class="ico">&#9881;</div><h3>Standards-ready output</h3><p>All elements are ByLevel on the HYD_SWM levels (Hydraulics filter). Item types carry elevations and the related calcs. Proposed and existing contours are labelled.</p></div>
+  </div>
+</div></section>
+
+<section id="criteria"><div class="wrap">
+  <h2>VDOT Chapter 11 design criteria</h2>
+  <p class="sub">The key rules for permanent SWM basins (VDOT Drainage Manual Ch. 11 &sect;11.6.4 Embankment, &sect;11.6.5 Grading, &sect;11.7.3 Outlet works, and the Road &amp; Bridge Standards) are enforced in the compliance panel.</p>
+  <table>
+    <tr><th style="width:24%">Criterion</th><th>Requirement</th><th style="width:10%">Checked</th></tr>
+    <tr><td><b>Freeboard</b></td><td>&ge; 1.0 ft from the 100-yr WSEL to the top of the embankment with an emergency spillway; &ge; 2.0 ft when there is no emergency spillway.</td><td><span class="tag ok">&#10003;</span></td></tr>
+    <tr><td><b>Side slopes</b></td><td>Interior and exterior slopes 3H:1V or flatter. 2H:1V only with explicit structural / geotechnical approval.</td><td><span class="tag ok">&#10003;</span></td></tr>
+    <tr><td><b>Spillway capacity</b></td><td>The principal and emergency spillways together pass the 100-yr storm without overtopping the crest. The emergency spillway is in natural ground or a non-erodible vegetated channel.</td><td><span class="tag ok">&#10003;</span></td></tr>
+    <tr><td><b>Principal spillway</b></td><td>VDOT standard SWM-1 precast or cast-in-place concrete riser.</td><td><span class="tag ok">&#10003;</span></td></tr>
+    <tr><td><b>Outlet barrel</b></td><td>Reinforced concrete pipe with rubber-gasket joints, anti-seep collars / seepage control, and an SWM-DR concrete cradle.</td><td><span class="tag ok">&#10003;</span></td></tr>
+    <tr><td><b>Embankment</b></td><td>Top width &ge; 10 ft, a cutoff trench, and seepage and slope-stability analysis (FS &ge; 1.5) documented.</td><td><span class="tag ok">&#10003;</span></td></tr>
+    <tr><td><b>Basin shape</b></td><td>Length : width &ge; 2:1 (3:1 desirable), stage order (floor &lt; WQ &lt; design &lt; Q100 &lt; top), and a safety bench.</td><td><span class="tag ok">&#10003;</span></td></tr>
+  </table>
+</div></section>
+
+<section id="levels"><div class="wrap">
+  <h2>SWM level symbology matrix</h2>
+  <p class="sub">Everything is written ByLevel (color, style and weight) under the <b>Hydraulics</b> filter. Levels come from your workspace dgnlib when it is attached; otherwise the tool creates them with these defaults. The WQ, design and Q100 water surface levels are turned off after placing (this is an option).</p>
+  <table>
+    <tr><th>Level</th><th>Style</th><th>Weight</th><th>Elements</th></tr>
+    <tr><td><span class="sw" style="background:rgb(150,92,40)"></span><code>HYD_SWM_CONTOUR_PROP</code></td><td>Solid (0)</td><td>1</td><td>Proposed basin contours and tie-in slope grading</td></tr>
+    <tr><td><span class="sw" style="background:rgb(128,128,128)"></span><code>HYD_SWM_CONTOUR_EXIST</code></td><td>Solid (0)</td><td>1</td><td>Existing terrain contours within the basin footprint</td></tr>
+    <tr><td><span class="sw" style="background:rgb(190,190,186)"></span><code>HYD_SWM_RISER</code></td><td>Solid (0)</td><td>4</td><td>Principal spillway risers, weir notches, intake boxes</td></tr>
+    <tr><td><span class="sw" style="background:rgb(214,212,204)"></span><code>HYD_SWM_PIPE</code></td><td>Solid (0)</td><td>4</td><td>Outlet barrels, collars, cradle, underdrain leads</td></tr>
+    <tr><td><span class="sw" style="background:rgb(104,150,72)"></span><code>HYD_SWM_EMBANKMENT</code></td><td>Solid (0)</td><td>2</td><td>Dam crest, berms, embankment slopes, cutoff trench</td></tr>
+    <tr><td><span class="sw" style="background:rgb(120,120,118)"></span><code>HYD_SWM_SPILLWAY</code></td><td>Solid (0)</td><td>2</td><td>Emergency spillway crest, control section, riprap lining</td></tr>
+    <tr><td><span class="sw" style="background:rgb(150,92,40)"></span><code>HYD_SWM_TEXT</code></td><td>Solid (0)</td><td>2</td><td>WQV / 10-yr / 100-yr elevation labels and dimensions</td></tr>
+    <tr><td><span class="sw" style="background:rgb(38,98,160)"></span><code>HYD_SWM_WATER_POOL</code></td><td>Solid (0)</td><td>1</td><td>Permanent pool water surface (wet ponds)</td></tr>
+    <tr><td><span class="sw" style="background:rgb(120,200,235)"></span><code>HYD_SWM_WATER_WQ</code></td><td>Solid (0)</td><td>1</td><td>Water-quality volume water surface. Off by default; item type holds the elevation and WQ calc.</td></tr>
+    <tr><td><span class="sw" style="background:rgb(70,150,220)"></span><code>HYD_SWM_WATER_DESIGN</code></td><td>Solid (0)</td><td>1</td><td>Design-storm water surface. Off by default; item type holds the elevation and its calc.</td></tr>
+    <tr><td><span class="sw" style="background:rgb(35,95,200)"></span><code>HYD_SWM_WATER_Q100</code></td><td>Solid (0)</td><td>1</td><td>100-yr water surface. Off by default; item type holds the elevation, freeboard and top of embankment.</td></tr>
+  </table>
+</div></section>
+
+<section id="screens"><div class="wrap">
+  <h2>Screenshots</h2>
+  <p class="sub">The Python and VBA editions look and behave the same. Both have dark and light themes.</p>
+  <div class="tabs" id="tabs">
+    <button class="on" data-i="0">Plan preview</button>
+    <button data-i="1">Cross section</button>
+    <button data-i="2">Compliance</button>
+    <button data-i="3">Stage-storage</button>
+    <button data-i="4">Calc table</button>
+    <button data-i="5">VBA edition (light)</button>
+  </div>
+  <div class="gal" id="gal">
+    <img class="shot on" src="img/python_ui.png" alt="Plan preview" loading="lazy">
+    <img class="shot" src="img/python_cross_section.png" alt="Cross section" loading="lazy">
+    <img class="shot" src="img/python_compliance.png" alt="Compliance" loading="lazy">
+    <img class="shot" src="img/python_stage_storage.png" alt="Stage-storage" loading="lazy">
+    <img class="shot" src="img/python_calc_table.png" alt="Calc table" loading="lazy">
+    <img class="shot" src="img/vba_ui.png" alt="VBA edition" loading="lazy">
+  </div>
+  <p class="caption" id="cap">Plan view with proposed contours, riser, barrel and auxiliary spillway.</p>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <h2>Install &amp; run</h2>
+  <p class="sub">Use whichever edition suits your workspace. Both produce identical results.</p>
+  <div class="grid g2">
+    <div class="card">
+      <h3>&#128013; Python edition</h3>
+      <ol class="steps" style="margin-top:14px">
+        <li><b>Copy</b> <code>VDOT_SWM_Basin_Generator.py</code> to a folder such as your workspace <code>Standards\Macros</code>.</li>
+        <li><b>Load</b> it with <i>Utilities &rarr; Python Manager &rarr; Load &rarr; Run</i>, or use the key-in below.</li>
+        <li><b>PyQt5</b> must be available in MicroStation's Python. Outside MicroStation the script runs in preview-only mode.</li>
+      </ol>
+      <pre>python load "C:\path\VDOT_SWM_Basin_Generator.py"</pre>
+    </div>
+    <div class="card">
+      <h3>&#9881; VBA edition</h3>
+      <ol class="steps" style="margin-top:14px">
+        <li><b>Copy</b> <code>VDOT_SWM_Basin_Generator.mvba</code> into a folder on <code>MS_VBASEARCHDIRECTORIES</code>.</li>
+        <li><b>Load and run</b> it with the key-ins below. You can also assign them to a ribbon button or function key.</li>
+        <li><b>Source</b> modules are in <code>vba/src</code> for review.</li>
+      </ol>
+      <pre>vba load VDOT_SWM_Basin_Generator
+vba run [VDOT_SWM_Basin_Generator]modMain.Main</pre>
+    </div>
+  </div>
+  <h3 style="margin:40px 0 14px">Typical workflow</h3>
+  <ol class="steps">
+    <li><b>Site:</b> draw a closed shape around the basin site, then click <i>Pick AOI Shape &amp; Read Contours</i>. The ground source defaults to <i>Contours in file (TIN)</i>.</li>
+    <li><b>Basin / Embankment:</b> set the floor, bench, slopes (3H:1V), top width and cutoff trench.</li>
+    <li><b>Hydraulics:</b> enter the WQ, design-storm and 100-yr WSELs and Q100 from your routing, and set up the emergency spillway.</li>
+    <li><b>Outlet Works:</b> size the SWM-1 riser, orifices and RCP barrel, with collars and cradle.</li>
+    <li><b>Review</b> the compliance badges and previews, then click <i>Generate 3D Basin</i>. Optionally <i>Place Calc Table</i> and <i>Export Report</i>.</li>
+  </ol>
+</div></section>
+
+<section id="download"><div class="wrap">
+  <h2>Download</h2>
+  <p class="sub">Build 2026-12-14. Right-click and choose <i>Save link as</i> if your browser opens the file instead of saving it.</p>
+  <div class="grid g3">
+    <a class="card dl" href="https://github.com/RobertRatliff-Bentley/VDOT_SWM_Basin_Generator/raw/main/python/VDOT_SWM_Basin_Generator.py"><span class="ico">&#128013;</span><div><h3>Python script</h3><small>VDOT_SWM_Basin_Generator.py</small></div></a>
+    <a class="card dl" href="https://github.com/RobertRatliff-Bentley/VDOT_SWM_Basin_Generator/raw/main/vba/VDOT_SWM_Basin_Generator.mvba"><span class="ico">&#9881;</span><div><h3>VBA project</h3><small>VDOT_SWM_Basin_Generator.mvba</small></div></a>
+    <a class="card dl" href="https://github.com/RobertRatliff-Bentley/VDOT_SWM_Basin_Generator/tree/main/vba/src"><span class="ico">&#128196;</span><div><h3>VBA source</h3><small>.bas / .cls modules</small></div></a>
+  </div>
+  <p class="note" style="margin-top:34px"><b>Engineering disclaimer.</b> This is a design-assist tool. All results must be reviewed and sealed by a licensed professional engineer against the current VDOT Drainage Manual, Road &amp; Bridge Standards, and Virginia DEQ stormwater regulations.</p>
+</div></section>
+
+<footer><div class="wrap">
+  <span>Created by <b>Robert Ratliff</b> &middot; VDOT Permanent SWM Basin Generator</span>
+  <span><a href="https://github.com/RobertRatliff-Bentley/VDOT_SWM_Basin_Generator">Source on GitHub</a></span>
+</div></footer>
+
+<script>
+const caps=["Plan view with proposed contours, riser, barrel and auxiliary spillway.",
+"Section along the basin axis showing the WQ, design and Q100 pools, benches, crest and barrel.",
+"Every Chapter 11 rule with its result, the value checked, and the manual reference.",
+"Stage-storage curve with water surface elevations and volumes.",
+"Calculation table, which can be placed into the DGN.",
+"The native VBA edition in light mode."];
+document.getElementById('tabs').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;const i=+b.dataset.i;
+  document.querySelectorAll('#tabs button').forEach((x,j)=>x.classList.toggle('on',j===i));
+  document.querySelectorAll('#gal img').forEach((x,j)=>x.classList.toggle('on',j===i));
+  document.getElementById('cap').textContent=caps[i];
+});
+</script>
+</body>
+</html>

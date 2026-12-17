@@ -1,0 +1,2985 @@
+Option Explicit
+
+' ==========================================================================
+'  frmSWM - VDOT Permanent SWM Basin Generator main window (Python MainWindow)
+'  All controls are created at runtime in UserForm_Initialize; events arrive
+'  through clsCtl sinks -> modMain.SWM_Ctl* -> CtlEvent / CtlMouse / CtlKey.
+' ==========================================================================
+
+' ---------------------------------------------------------------- Win32
+Private Declare PtrSafe Function FindWindowW Lib "user32" (ByVal lpClassName As LongPtr, ByVal lpWindowName As LongPtr) As LongPtr
+Private Declare PtrSafe Function GetWindowLongPtrW Lib "user32" (ByVal hWnd As LongPtr, ByVal nIndex As Long) As LongPtr
+Private Declare PtrSafe Function SetWindowLongPtrW Lib "user32" (ByVal hWnd As LongPtr, ByVal nIndex As Long, ByVal dwNewLong As LongPtr) As LongPtr
+Private Declare PtrSafe Function SetWindowPos Lib "user32" (ByVal hWnd As LongPtr, ByVal hWndInsertAfter As LongPtr, _
+    ByVal x As Long, ByVal y As Long, ByVal cx As Long, ByVal cy As Long, ByVal wFlags As Long) As Long
+Private Declare PtrSafe Function DrawMenuBar Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function IsIconic Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function GetAsyncKeyState Lib "user32" (ByVal vKey As Long) As Integer
+Private Declare PtrSafe Function SendMessageW Lib "user32" (ByVal hWnd As LongPtr, ByVal wMsg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As LongPtr
+Private Declare PtrSafe Function RedrawWindow Lib "user32" (ByVal hWnd As LongPtr, ByVal lprcUpdate As LongPtr, ByVal hrgnUpdate As LongPtr, ByVal fuRedraw As Long) As Long
+Private Declare PtrSafe Function GetWindow Lib "user32" (ByVal hWnd As LongPtr, ByVal wCmd As Long) As LongPtr
+Private Declare PtrSafe Function GetDC Lib "user32" (ByVal hWnd As LongPtr) As LongPtr
+Private Declare PtrSafe Function ReleaseDC Lib "user32" (ByVal hWnd As LongPtr, ByVal hdc As LongPtr) As Long
+Private Declare PtrSafe Function GetDeviceCaps Lib "gdi32" (ByVal hdc As LongPtr, ByVal nIndex As Long) As Long
+Private Declare PtrSafe Function GetSystemMetrics Lib "user32" (ByVal nIndex As Long) As Long
+Private Declare PtrSafe Function GetSaveFileNameW Lib "comdlg32.dll" (ByRef ofn As OPENFILENAMEW) As Long
+Private Declare PtrSafe Function ShellExecuteW Lib "shell32.dll" (ByVal hWnd As LongPtr, ByVal lpOperation As LongPtr, _
+    ByVal lpFile As LongPtr, ByVal lpParameters As LongPtr, ByVal lpDirectory As LongPtr, ByVal nShowCmd As Long) As LongPtr
+
+Private Type OPENFILENAMEW
+    lStructSize As Long
+    hwndOwner As LongPtr
+    hInstance As LongPtr
+    lpstrFilter As LongPtr
+    lpstrCustomFilter As LongPtr
+    nMaxCustFilter As Long
+    nFilterIndex As Long
+    lpstrFile As LongPtr
+    nMaxFile As Long
+    lpstrFileTitle As LongPtr
+    nMaxFileTitle As Long
+    lpstrInitialDir As LongPtr
+    lpstrTitle As LongPtr
+    Flags As Long
+    nFileOffset As Integer
+    nFileExtension As Integer
+    lpstrDefExt As LongPtr
+    lCustData As LongPtr
+    lpfnHook As LongPtr
+    lpTemplateName As LongPtr
+    pvReserved As LongPtr
+    dwReserved As Long
+    FlagsEx As Long
+End Type
+
+Private Const GWL_STYLE As Long = -16
+Private Const WS_THICKFRAME As Long = &H40000
+Private Const WS_MINIMIZEBOX As Long = &H20000
+Private Const WS_MAXIMIZEBOX As Long = &H10000
+Private Const SWP_FLAGS As Long = &H27            ' NOSIZE | NOMOVE | NOZORDER | FRAMECHANGED
+
+' ---------------------------------------------------------------- settings / layout constants
+Private Const SET_ORG As String = "VDOT"
+Private Const SET_APP As String = "SWM Basin Generator"
+Private Const MIN_W As Double = 705#              ' Python setMinimumSize(940, 560) px -> pt
+Private Const MIN_H As Double = 420#
+Private Const LEFT_W As Double = 420#             ' Python splitter sizes [560, 940] px -> 420 pt
+Private Const MARGIN_X As Double = 12#
+Private Const MARGIN_Y As Double = 9#
+Private Const HDR_H As Double = 53#
+Private Const FOOT_H As Double = 26#
+Private Const TAB_H As Double = 22#
+Private Const TAB_ALLOW As Double = 28#
+Private Const TABBAR_H As Double = 26#
+Private Const GRP_X As Double = 6#
+Private Const GRP_W As Double = 386#
+Private Const LBL_X As Double = 8#
+Private Const LBL_W As Double = 170#
+Private Const FLD_X As Double = 186#
+Private Const FLD_W As Double = 190#
+Private Const ROW_H As Double = 21#
+Private Const ROW_GAP As Double = 5#
+Private Const SPIN_W As Double = 13#
+Private Const LINE_H As Double = 13.5
+Private Const ZOOM_MIN As Double = 0.25
+Private Const ZOOM_MAX As Double = 20#
+
+' ---------------------------------------------------------------- state
+Private mSinks As Collection          ' clsCtl sinks
+Private mW As Object                  ' key -> input control (TextBox / ComboBox / CheckBox)
+Private mSpinCtl As Object            ' key -> SpinButton
+Private mSpec As Object               ' key -> Array(kind "d"|"i"|"c"|"b"|"t", lo, hi, dec, step, suffix)
+Private mVal As Object                ' key -> committed number of a spin box
+Private mDirty As Object              ' key -> True while a spin box's text is typed but not committed
+Private mDefs As Object               ' modConst.DefaultParams()
+Private mThemed As Collection         ' Array(control, role, hex)
+Private mLvl As Object                ' level name -> CheckBox
+Private mPlaceholder As Object        ' placeholder label of cont_filter
+Private mDesign As clsBasinDesign
+Private mTblDesign As clsBasinDesign
+Private mTin As clsGroundTIN
+Private mAoiArea As Double
+Private mHistory As Collection        ' Collections of element IDs (undo)
+Private mLastBasinId As String
+Private mPickMode As String           ' "", "aoi", "table"
+Private mLoading As Boolean
+Private mBlock As Boolean
+Private mBusy As Boolean
+Private mBuilt As Boolean
+Private mInResize As Boolean
+Private mActivated As Boolean
+Private mHwnd As LongPtr
+Private mDpi As Double
+Private mStatusHex As String
+Private mTinHex As String
+Private mCompHex As String
+
+' previews: 0 plan, 1 section, 2 dims, 3 calc table
+Private mImg(0 To 3) As Object
+Private mHint(0 To 3) As Object
+Private mZoom(0 To 3) As Double
+Private mPanX(0 To 3) As Double
+Private mPanY(0 To 3) As Double
+Private mPrevDirty(0 To 3) As Boolean
+Private mClosing As Boolean
+Private mZB As Collection             ' Array(button, idx, op)
+Private mDragOn As Boolean
+Private mDragIdx As Long
+Private mDragX As Double
+Private mDragY As Double
+Private mPendingRender As Boolean
+Private mPendingLayout As Boolean
+Private mLayoutW As Double
+Private mLayoutH As Double
+Private mTitleW As Double
+Private mFreeze As Long
+Private mDragFrozen As Boolean
+Private mRecalcPending As Boolean
+Private mLastSig As String
+
+' build cursor
+Private mPage As Object               ' container receiving groups
+Private mPageY As Double
+Private mGrp As Object                ' current group frame
+Private mGrpY As Double
+
+' controls
+Private mpLeft As Object
+Private mpRight As Object
+Private mLeftFr(0 To 5) As Object
+Private mCtlSeq As Long
+Private mTabLbl(0 To 1) As Collection
+Private mTabUL(0 To 1) As Object
+Private mTabTW(0 To 1) As Variant
+Private imgLogo As Object
+Private lblTitle As Object
+Private lblSub As Object
+Private lblCredit As Object
+Private lblMode As Object
+Private btnTheme As Object
+Private chipPass As Object
+Private chipWarn As Object
+Private chipFail As Object
+Private lblStatus As Object
+Private btnRep As Object
+Private btnTbl As Object
+Private btnUndo As Object
+Private btnGen As Object
+Private btnClose As Object
+Private btnPick As Object
+Private lblTinInfo As Object
+Private frHidden As Object
+Private btnLvlOn As Object
+Private btnLvlOff As Object
+Private lblDimHint As Object
+Private lstDims As Object
+Private lblDimHdr(0 To 2) As Object
+Private lblDimSel As Object
+Private lblDimL As Object
+Private lblDimW As Object
+Private txtDimL As Object
+Private txtDimW As Object
+Private btnDimApply As Object
+Private lstComp As Object
+Private lblCompHdr(0 To 3) As Object
+Private lblCompDetail As Object
+Private lblCompNote As Object
+Private lstSum As Object
+Private lblSumHdr(0 To 1) As Object
+Private lstStore As Object
+Private lblStoreHdr(0 To 2) As Object
+
+Private mDimRows As Collection        ' Array(label, txtL, keyL, txtW, keyW)
+Private mCompRows As Collection       ' sorted check arrays
+Private mCompSt As String             ' status of the selected compliance row ("" = none)
+Private mDimSel As Long               ' selected row of the dimensions list (-1 = none)
+
+' ==========================================================================
+'  Lifecycle
+' ==========================================================================
+Private Function NextCtlName() As String
+    mCtlSeq = mCtlSeq + 1
+    NextCtlName = "swmc" & CStr(mCtlSeq)
+End Function
+
+Private Sub UserForm_Initialize()
+    Dim i As Long
+    mLoading = True
+    mBlock = False
+    mBusy = False
+    mBuilt = False
+    If modMain.gForm Is Nothing Then
+        Set modMain.gForm = Me
+        modMain.gFormClosed = False
+    End If
+    Set mSinks = New Collection
+    Set mThemed = New Collection
+    Set mHistory = New Collection
+    Set mZB = New Collection
+    Set mDimRows = New Collection
+    Set mCompRows = New Collection
+    Set mW = CreateObject("Scripting.Dictionary")
+    Set mSpinCtl = CreateObject("Scripting.Dictionary")
+    Set mSpec = CreateObject("Scripting.Dictionary")
+    Set mVal = CreateObject("Scripting.Dictionary")
+    Set mDirty = CreateObject("Scripting.Dictionary")
+    Set mLvl = CreateObject("Scripting.Dictionary")
+    Set mDefs = modConst.DefaultParams()
+    For i = 0 To 3
+        mZoom(i) = 1#
+        mPanX(i) = 0#
+        mPanY(i) = 0#
+        mPrevDirty(i) = True
+    Next i
+    mStatusHex = "#8B949E"
+    mTinHex = "#8B949E"
+    mCompHex = "#C9D1D9"
+    mCompSt = ""
+    mDimSel = -1
+    mDpi = ScreenDpi()
+    modPreview.gDark = (GetSetting(SET_ORG, SET_APP, "theme", "dark") <> "light")
+    modPreview.gDimsHint = "Drag = pan  " & ChrW(&HB7) & "  double-click = fit  " & ChrW(&HB7) & "  + / " & ChrW(&H2212) & " = zoom"
+
+    Me.Caption = APP_TITLE & "  -  by " & APP_AUTHOR & "  (build " & BUILD_DATE & ")"
+    Me.Font.Name = "Segoe UI"
+    Me.Font.Size = 10
+    Reg Me, "form", ""
+    RestoreGeometry
+
+    BuildHeader
+    BuildLeft
+    BuildSiteTab
+    BuildBasinTab
+    BuildEmbankmentTab
+    BuildHydraulicsTab
+    BuildOutletTab
+    BuildOptionsTab
+    BuildRight
+    BuildFooter
+    BuildHidden
+
+    mBuilt = True
+    LayoutAll
+    ReadLevelDisplay
+    RenderLogoImg
+    ApplyThemeColors
+    mLoading = False
+    Recompute
+End Sub
+
+Private Sub UserForm_Activate()
+    If mActivated Then Exit Sub
+    mActivated = True
+    MakeResizable
+    LayoutAll
+    RenderActive
+End Sub
+
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    BeforeClose
+End Sub
+
+Private Sub BeforeClose()
+    Dim s As Variant
+    If mClosing Then Exit Sub
+    mClosing = True
+    modMain.SWM_CancelTimer
+    SaveGeometry
+    If Len(mPickMode) > 0 Then
+        On Error Resume Next
+        CommandState.StartDefaultCommand
+        Err.Clear
+        On Error GoTo 0
+        mPickMode = ""
+    End If
+    If modMain.gForm Is Me Then modMain.gFormClosed = True
+    If Not mSinks Is Nothing Then
+        For Each s In mSinks
+            s.Detach
+        Next s
+    End If
+End Sub
+
+Private Sub UserForm_Resize()
+    If Not mBuilt Or mInResize Then Exit Sub
+    If mHwnd <> 0 Then
+        If IsIconic(mHwnd) <> 0 Then Exit Sub
+    End If
+    mInResize = True
+    If Me.Width < MIN_W Then Me.Width = MIN_W
+    If Me.Height < MIN_H Then Me.Height = MIN_H
+    mInResize = False
+    If Me.InsideWidth = mLayoutW And Me.InsideHeight = mLayoutH Then Exit Sub   ' moved, not resized
+    ' Re-laying out ~300 controls on every resize step is what makes a live drag stutter:
+    ' while the mouse button is held, only remember that a layout is due and do it once on release.
+    mPendingLayout = True
+    If (GetAsyncKeyState(1) And &H8000) = 0 Then
+        DoPendingLayout
+    ElseIf Not mDragFrozen Then
+        mDragFrozen = True
+        FreezePaint True
+    End If
+    modMain.SWM_Schedule 120, 100000
+End Sub
+
+Private Sub DoPendingLayout()
+    If Not mPendingLayout Then Exit Sub
+    mPendingLayout = False
+    FreezePaint True
+    LayoutAll
+    If mDragFrozen Then
+        mDragFrozen = False
+        FreezePaint False
+    End If
+    FreezePaint False
+    mLayoutW = Me.InsideWidth
+    mLayoutH = Me.InsideHeight
+    MarkPreviewsDirty
+    mPendingRender = True
+End Sub
+
+' Suppress painting of the form client while many control properties change, then repaint once.
+Private Sub FreezePaint(ByVal onOff As Boolean)
+    Dim h As LongPtr
+    If mHwnd = 0 Then Exit Sub
+    h = GetWindow(mHwnd, 5)          ' GW_CHILD: the MSForms client window
+    If h = 0 Then h = mHwnd
+    If onOff Then
+        mFreeze = mFreeze + 1
+        If mFreeze = 1 Then SendMessageW h, &HB, 0, 0          ' WM_SETREDRAW off
+    ElseIf mFreeze > 0 Then
+        mFreeze = mFreeze - 1
+        If mFreeze = 0 Then
+            SendMessageW h, &HB, 1, 0                           ' WM_SETREDRAW on
+            RedrawWindow h, 0, 0, &H1 Or &H4 Or &H80 Or &H100    ' INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW
+        End If
+    End If
+End Sub
+
+Private Sub UserForm_MouseMove(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
+    If mPendingRender Or mPendingLayout Then
+        If (GetAsyncKeyState(1) And &H8000) = 0 Then
+            DoPendingLayout
+            RenderActive
+        End If
+    End If
+End Sub
+
+Private Sub UserForm_Click()
+    If CommitPending() Or mRecalcPending Then Recompute
+End Sub
+
+' Timer callback (modMain.SWM_TimerProc): run the coalesced recompute / render.
+Public Sub OnIdleTimer()
+    If Not mBuilt Or mClosing Then Exit Sub
+    If mBusy Or mLoading Then
+        modMain.SWM_Schedule 120
+        Exit Sub
+    End If
+    If (mPendingLayout Or mPendingRender) And Not mRecalcPending And (GetAsyncKeyState(1) And &H8000) <> 0 Then
+        ' still dragging the window edge
+        modMain.SWM_Schedule 120, 100000
+        Exit Sub
+    End If
+    If mPendingLayout Then DoPendingLayout
+    If mRecalcPending Then
+        If ValuesSig() = mLastSig And Not mDesign Is Nothing Then
+            mRecalcPending = False
+            If mPendingRender Then RenderActive
+        Else
+            Recompute
+        End If
+    ElseIf mPendingRender Then
+        RenderActive
+    End If
+End Sub
+
+' Queue a recompute; bursts of edits collapse into one recompute after ms of quiet.
+Private Sub RequestRecompute(Optional ByVal ms As Long = 150)
+    If mLoading Or Not mBuilt Then Exit Sub
+    mRecalcPending = True
+    modMain.SWM_Schedule ms
+End Sub
+
+Private Function ValuesSig() As String
+    Dim vals As Object, k As Variant, s As String
+    Set vals = GetValues()
+    For Each k In vals.Keys
+        s = s & CStr(k) & "=" & CStr(vals.Item(k)) & "|"
+    Next k
+    If mTin Is Nothing Then s = s & "tin=0" Else s = s & "tin=" & CStr(ObjPtr(mTin))
+    ValuesSig = s
+End Function
+
+' ==========================================================================
+'  Window geometry (Python _restore_geometry / closeEvent)
+' ==========================================================================
+Private Function ScreenDpi() As Double
+    Dim hdc As LongPtr, v As Long
+    ScreenDpi = 96#
+    hdc = GetDC(0)
+    If hdc <> 0 Then
+        v = GetDeviceCaps(hdc, 88)
+        ReleaseDC 0, hdc
+        If v >= 48 Then ScreenDpi = v
+    End If
+End Function
+
+Private Function PxToPt(ByVal px As Double) As Double
+    PxToPt = px * 72# / mDpi
+End Function
+
+Private Function PtToPx(ByVal pt As Double) As Long
+    PtToPx = CLng(pt * mDpi / 72#)
+End Function
+
+Private Sub RestoreGeometry()
+    Dim scrW As Double, scrH As Double, gw As Double, gh As Double, gl As Double, gt As Double
+    Dim sw As String, sh As String, sl As String, st As String
+    scrW = PxToPt(GetSystemMetrics(0))
+    scrH = PxToPt(GetSystemMetrics(1))
+    If scrW < 100 Then scrW = 1440
+    If scrH < 100 Then scrH = 810
+    On Error Resume Next
+    Me.StartUpPosition = 0
+    Err.Clear
+    On Error GoTo 0
+    sw = GetSetting(SET_ORG, SET_APP, "width", "")
+    sh = GetSetting(SET_ORG, SET_APP, "height", "")
+    sl = GetSetting(SET_ORG, SET_APP, "left", "")
+    st = GetSetting(SET_ORG, SET_APP, "top", "")
+    If Len(sw) > 0 And Len(sh) > 0 And Len(sl) > 0 And Len(st) > 0 Then
+        gw = Val(sw): gh = Val(sh): gl = Val(sl): gt = Val(st)
+        If gw > scrW - 15 Then gw = scrW - 15
+        If gh > scrH - 30 Then gh = scrH - 30
+        If gw < MIN_W Then gw = MIN_W
+        If gh < MIN_H Then gh = MIN_H
+        If gl < 0 Or gl > scrW - 60 Then gl = (scrW - gw) / 2#
+        If gt < 0 Or gt > scrH - 60 Then gt = (scrH - gh) / 2#
+    Else
+        gw = scrW * 0.9
+        If gw > 1200 Then gw = 1200
+        gh = scrH * 0.9
+        If gh > 735 Then gh = 735
+        If gw < MIN_W Then gw = MIN_W
+        If gh < MIN_H Then gh = MIN_H
+        gl = (scrW - gw) / 2#
+        gt = (scrH - gh) / 2#
+    End If
+    If gl < 0 Then gl = 0
+    If gt < 0 Then gt = 0
+    Me.Width = gw
+    Me.Height = gh
+    Me.Left = gl
+    Me.Top = gt
+End Sub
+
+Private Sub SaveGeometry()
+    On Error Resume Next
+    If mHwnd <> 0 Then
+        If IsIconic(mHwnd) <> 0 Then Exit Sub
+    End If
+    SaveSetting SET_ORG, SET_APP, "width", NumStr(Me.Width, 1)
+    SaveSetting SET_ORG, SET_APP, "height", NumStr(Me.Height, 1)
+    SaveSetting SET_ORG, SET_APP, "left", NumStr(Me.Left, 1)
+    SaveSetting SET_ORG, SET_APP, "top", NumStr(Me.Top, 1)
+    Err.Clear
+End Sub
+
+' Add a sizing border and min / max boxes to the UserForm window.
+Private Sub MakeResizable()
+    Dim cap As String, tok As String, h As LongPtr, sty As LongPtr
+    On Error GoTo Done
+    cap = Me.Caption
+    tok = "SWMFRM_" & CStr(CLng(Timer * 100)) & "_" & CStr(Int(Rnd() * 100000))
+    Me.Caption = tok
+    h = FindWindowW(StrPtr("ThunderDFrame"), StrPtr(tok))
+    If h = 0 Then h = FindWindowW(StrPtr("ThunderXFrame"), StrPtr(tok))
+    If h = 0 Then h = FindWindowW(0, StrPtr(tok))
+    Me.Caption = cap
+    If h = 0 Then Exit Sub
+    mHwnd = h
+    sty = GetWindowLongPtrW(h, GWL_STYLE)
+    sty = sty Or WS_THICKFRAME Or WS_MINIMIZEBOX Or WS_MAXIMIZEBOX
+    SetWindowLongPtrW h, GWL_STYLE, sty
+    SetWindowPos h, 0, 0, 0, 0, 0, SWP_FLAGS
+    DrawMenuBar h
+    Exit Sub
+Done:
+    On Error Resume Next
+    Me.Caption = APP_TITLE & "  -  by " & APP_AUTHOR & "  (build " & BUILD_DATE & ")"
+End Sub
+
+' ==========================================================================
+'  Builder helpers (Python dspin / ispin / combo / check / group / page)
+' ==========================================================================
+Private Sub Hook(ctl As Object, ByVal k As String)
+    Dim s As clsCtl
+    Set s = New clsCtl
+    s.Attach ctl, k
+    mSinks.Add s
+End Sub
+
+Private Sub Reg(ctl As Object, ByVal role As String, ByVal hx As String)
+    mThemed.Add Array(ctl, role, hx)
+End Sub
+
+Private Sub Fnt(ctl As Object, ByVal sz As Double, ByVal isBold As Boolean, Optional ByVal face As String = "Segoe UI")
+    On Error Resume Next
+    ctl.Font.Name = face
+    ctl.Font.Size = sz
+    ctl.Font.Bold = isBold
+    Err.Clear
+End Sub
+
+Private Function Mx(ByVal a As Double, ByVal b As Double) As Double
+    If a > b Then Mx = a Else Mx = b
+End Function
+
+Private Function Mn(ByVal a As Double, ByVal b As Double) As Double
+    If a < b Then Mn = a Else Mn = b
+End Function
+
+' Rough wrapped-line count for Segoe UI text of size sz in a box w points wide.
+Private Function EstLines(ByVal s As String, ByVal w As Double, ByVal sz As Double) As Long
+    Dim segs As Variant, i As Long, n As Long, cpl As Double, ln As Long, k As Long
+    cpl = w / (sz * 0.52)
+    If cpl < 1 Then cpl = 1
+    segs = Split(Replace(s, vbCr, ""), vbLf)
+    n = 0
+    For i = LBound(segs) To UBound(segs)
+        ln = Len(segs(i))
+        k = Int((ln - 1) / cpl) + 1
+        If k < 1 Then k = 1
+        n = n + k
+    Next i
+    If n < 1 Then n = 1
+    EstLines = n
+End Function
+
+Private Function NewLabel(parent As Object, ByVal txt As String, ByVal x As Double, ByVal y As Double, _
+                          ByVal w As Double, ByVal h As Double, ByVal hx As String, _
+                          Optional ByVal sz As Double = 10, Optional ByVal isBold As Boolean = False, _
+                          Optional ByVal align As Long = 1, Optional ByVal wrap As Boolean = True, _
+                          Optional ByVal role As String = "lbl") As Object
+    Dim lb As Object
+    Set lb = parent.Controls.Add("Forms.Label.1", NextCtlName())
+    lb.Caption = txt
+    lb.Left = x
+    lb.Top = y
+    lb.Width = w
+    lb.Height = h
+    lb.BackStyle = 0
+    lb.WordWrap = wrap
+    lb.TextAlign = align
+    Fnt lb, sz, isBold
+    Reg lb, role, hx
+    Set NewLabel = lb
+End Function
+
+Private Function NewButton(parent As Object, ByVal cap As String, ByVal x As Double, ByVal y As Double, _
+                           ByVal w As Double, ByVal h As Double, ByVal k As String, ByVal role As String) As Object
+    Dim b As Object
+    Set b = parent.Controls.Add("Forms.CommandButton.1", NextCtlName())
+    b.Caption = cap
+    b.Left = x
+    b.Top = y
+    b.Width = w
+    b.Height = h
+    Fnt b, 10, True
+    Hook b, k
+    Reg b, role, ""
+    Set NewButton = b
+End Function
+
+Private Function NewList(parent As Object, ByVal ncol As Long, ByVal k As String) As Object
+    Dim lb As Object
+    Set lb = parent.Controls.Add("Forms.ListBox.1", NextCtlName())
+    lb.ColumnCount = ncol
+    lb.SpecialEffect = 0
+    lb.BorderStyle = 1
+    lb.IntegralHeight = False
+    Fnt lb, 10, False
+    If Len(k) > 0 Then Hook lb, k
+    Reg lb, "list", ""
+    Set NewList = lb
+End Function
+
+Private Function NewHdr(parent As Object, ByVal txt As String) As Object
+    Dim lb As Object
+    Set lb = parent.Controls.Add("Forms.Label.1", NextCtlName())
+    lb.Caption = " " & txt
+    lb.BackStyle = 1
+    lb.WordWrap = False
+    lb.TextAlign = 1
+    lb.Height = 18
+    Fnt lb, 10, False
+    Reg lb, "hdr", ""
+    Set NewHdr = lb
+End Function
+
+Private Sub BeginPage(ByVal idx As Long)
+    Set mPage = mpLeft.Pages(idx)
+    mPageY = 6
+End Sub
+
+Private Sub EndPage()
+    mPage.ScrollHeight = mPageY + 6
+    mPage.ScrollTop = 0
+End Sub
+
+Private Sub BeginGroup(ByVal title As String)
+    Set mGrp = mPage.Controls.Add("Forms.Frame.1", NextCtlName())
+    mGrp.Caption = title
+    mGrp.Left = GRP_X
+    mGrp.Top = mPageY
+    mGrp.Width = GRP_W
+    mGrp.Height = 40
+    mGrp.SpecialEffect = 0
+    mGrp.BorderStyle = 1
+    Fnt mGrp, 10, True
+    Reg mGrp, "group", ""
+    mGrpY = 10
+End Sub
+
+Private Sub EndGroup()
+    mGrp.Height = mGrpY + 8
+    mPageY = mPageY + mGrp.Height + 8
+End Sub
+
+' Right-aligned form-layout label; returns the row height.
+Private Function RowLabel(ByVal txt As String, ByVal tip As String) As Double
+    Dim lb As Object, n As Long, h As Double, rh As Double
+    n = EstLines(txt, LBL_W, 10)
+    h = n * LINE_H + 2
+    rh = ROW_H
+    If h + 4 > rh Then rh = h + 4
+    If Len(txt) > 0 Then
+        Set lb = NewLabel(mGrp, txt, LBL_X, mGrpY + (rh - h) / 2#, LBL_W, h, "#E6EDF3", 10, False, 3, True)
+        lb.ControlTipText = tip
+    End If
+    RowLabel = rh
+End Function
+
+Private Sub RowSpin(ByVal lab As String, ByVal key As String, ByVal kind As String, ByVal lo As Double, ByVal hi As Double, _
+                    ByVal dec As Long, ByVal stp As Double, ByVal sfx As String, ByVal tip As String)
+    Dim rh As Double
+    rh = RowLabel(lab, tip)
+    AddSpin mGrp, key, kind, lo, hi, dec, stp, sfx, FLD_X, mGrpY + (rh - ROW_H) / 2#, FLD_W, tip
+    mGrpY = mGrpY + rh + ROW_GAP
+End Sub
+
+Private Sub RowDSpin(ByVal lab As String, ByVal key As String, ByVal lo As Double, ByVal hi As Double, _
+                     ByVal dec As Long, ByVal stp As Double, Optional ByVal sfx As String = "", Optional ByVal tip As String = "")
+    RowSpin lab, key, "d", lo, hi, dec, stp, sfx, tip
+End Sub
+
+Private Sub RowISpin(ByVal lab As String, ByVal key As String, ByVal lo As Double, ByVal hi As Double, _
+                     Optional ByVal sfx As String = "", Optional ByVal tip As String = "")
+    RowSpin lab, key, "i", lo, hi, 0, 1, sfx, tip
+End Sub
+
+Private Sub AddSpin(parent As Object, ByVal key As String, ByVal kind As String, ByVal lo As Double, ByVal hi As Double, _
+                    ByVal dec As Long, ByVal stp As Double, ByVal sfx As String, ByVal x As Double, ByVal y As Double, _
+                    ByVal w As Double, ByVal tip As String)
+    Dim tb As Object, sp As Object, v As Double
+    Set tb = parent.Controls.Add("Forms.TextBox.1", NextCtlName())
+    tb.Left = x
+    tb.Top = y
+    tb.Width = w - SPIN_W
+    tb.Height = ROW_H
+    tb.SpecialEffect = 0
+    tb.BorderStyle = 1
+    Fnt tb, 10, False
+    tb.ControlTipText = tip
+    Set sp = parent.Controls.Add("Forms.SpinButton.1", NextCtlName())
+    sp.Left = x + w - SPIN_W
+    sp.Top = y
+    sp.Width = SPIN_W
+    sp.Height = ROW_H
+    sp.Min = 0
+    sp.Max = 100
+    sp.SmallChange = 1
+    sp.Value = 50
+    sp.ControlTipText = tip
+    mSpec.Add key, Array(kind, lo, hi, dec, stp, sfx)
+    v = lo
+    If mDefs.Exists(key) Then v = CDbl(mDefs.Item(key))
+    mW.Add key, tb
+    mSpinCtl.Add key, sp
+    SetNum key, v
+    Hook tb, "txt:" & key
+    Hook sp, "spn:" & key
+    Reg tb, "input", ""
+    Reg sp, "spin", ""
+End Sub
+
+Private Sub RowCombo(ByVal lab As String, ByVal key As String, items As Variant, Optional ByVal tip As String = "")
+    Dim rh As Double, cb As Object, i As Long
+    rh = RowLabel(lab, tip)
+    Set cb = mGrp.Controls.Add("Forms.ComboBox.1", NextCtlName())
+    cb.Left = FLD_X
+    cb.Top = mGrpY + (rh - ROW_H) / 2#
+    cb.Width = FLD_W
+    cb.Height = ROW_H
+    cb.Style = 2
+    cb.SpecialEffect = 0
+    cb.BorderStyle = 1
+    cb.ListRows = 12
+    Fnt cb, 10, False
+    cb.ControlTipText = tip
+    For i = LBound(items) To UBound(items)
+        cb.AddItem CStr(items(i))
+    Next i
+    If mDefs.Exists(key) Then SetComboText cb, CStr(mDefs.Item(key)) Else SetComboText cb, ""
+    mSpec.Add key, Array("c", 0#, 0#, 0, 0#, "")
+    mW.Add key, cb
+    Hook cb, "cmb:" & key
+    Reg cb, "input", ""
+    mGrpY = mGrpY + rh + ROW_GAP
+End Sub
+
+Private Sub SetComboText(cb As Object, ByVal txt As String)
+    Dim i As Long, sv As Boolean
+    sv = mBlock
+    mBlock = True
+    For i = 0 To cb.ListCount - 1
+        If CStr(cb.List(i)) = txt Then
+            cb.ListIndex = i
+            mBlock = sv
+            Exit Sub
+        End If
+    Next i
+    If cb.ListIndex < 0 And cb.ListCount > 0 Then cb.ListIndex = 0
+    mBlock = sv
+End Sub
+
+Private Sub RowCheck(ByVal key As String, ByVal cap As String, Optional ByVal inField As Boolean = False, _
+                     Optional ByVal tip As String = "")
+    Dim ck As Object, x As Double, w As Double, h As Double
+    If inField Then
+        x = FLD_X: w = FLD_W
+    Else
+        x = LBL_X: w = GRP_W - 16
+    End If
+    h = Mx(ROW_H - 3, EstLines(cap, w - 18, 10) * LINE_H + 4)
+    Set ck = mGrp.Controls.Add("Forms.CheckBox.1", NextCtlName())
+    ck.Caption = cap
+    ck.Left = x
+    ck.Top = mGrpY
+    ck.Width = w
+    ck.Height = h
+    ck.WordWrap = True
+    ck.BackStyle = 0
+    Fnt ck, 10, False
+    ck.ControlTipText = tip
+    ck.Value = False
+    If mDefs.Exists(key) Then ck.Value = CBool(mDefs.Item(key))
+    mSpec.Add key, Array("b", 0#, 0#, 0, 0#, "")
+    mW.Add key, ck
+    Hook ck, "chk:" & key
+    Reg ck, "check", ""
+    mGrpY = mGrpY + h + ROW_GAP
+End Sub
+
+' QLineEdit cont_filter with a placeholder label drawn behind a transparent TextBox.
+Private Sub RowFilterText()
+    Dim rh As Double, fy As Double, tb As Object, tip As String
+    tip = "Case-insensitive level-name filter (e.g. CONT matches TOPO-CONTOUR-MAJOR). " & _
+          "Active model and displayed references are searched; terrain models " & _
+          "(Scalable Mesh / civil) are always read from their displayed contours."
+    rh = RowLabel("Contour level contains", tip)
+    fy = mGrpY + (rh - ROW_H) / 2#
+    Set mPlaceholder = NewLabel(mGrp, "blank = any constant-elevation linework", FLD_X + 4, fy + 3, FLD_W - 8, ROW_H - 5, _
+                                "#6E7681", 10, False, 1, False)
+    Set tb = mGrp.Controls.Add("Forms.TextBox.1", NextCtlName())
+    tb.Left = FLD_X
+    tb.Top = fy
+    tb.Width = FLD_W
+    tb.Height = ROW_H
+    tb.SpecialEffect = 0
+    tb.BorderStyle = 1
+    tb.BackStyle = 0
+    Fnt tb, 10, False
+    tb.ControlTipText = tip
+    mBlock = True
+    tb.Text = ""
+    If mDefs.Exists("cont_filter") Then tb.Text = CStr(mDefs.Item("cont_filter"))
+    mBlock = False
+    mPlaceholder.Visible = (Len(tb.Text) = 0)
+    mSpec.Add "cont_filter", Array("t", 0#, 0#, 0, 0#, "")
+    mW.Add "cont_filter", tb
+    Hook tb, "txt:cont_filter"
+    Reg tb, "input", ""
+    mGrpY = mGrpY + rh + ROW_GAP
+End Sub
+
+' ==========================================================================
+'  Header (logo, title, subtitle, chips, mode, theme button)
+' ==========================================================================
+Private Sub BuildHeader()
+    Dim s As String, md As String
+    md = ChrW(&HB7)
+    Set imgLogo = Me.Controls.Add("Forms.Image.1", NextCtlName())
+    imgLogo.Left = MARGIN_X
+    imgLogo.Top = MARGIN_Y
+    imgLogo.Width = 136.5
+    imgLogo.Height = 43.5
+    imgLogo.BorderStyle = 0
+    imgLogo.PictureSizeMode = 0
+    imgLogo.PictureAlignment = 2
+    imgLogo.ControlTipText = APP_TITLE & " - Created by " & APP_AUTHOR & "  " & md & "  Build " & BUILD_DATE
+    Reg imgLogo, "img", ""
+    Set lblTitle = NewLabel(Me, APP_TITLE, 160, MARGIN_Y - 2, 400, 26, "#F0F6FC", 16, True, 1, False)
+    s = REF_MANUAL & "  " & md & "  Sec. 11.6.4 Embankment  " & md & "  11.6.5 Grading  " & md & _
+        "  11.7.6.3 Outlet works  " & md & "  Std. SWM-1 / SWM-DR / PE-1"
+    Set lblSub = NewLabel(Me, s, 160, MARGIN_Y + 24, 400, 13, "#8B949E", 9, False, 1, False)
+    lblSub.ControlTipText = s
+    Set lblCredit = NewLabel(Me, "Created by " & APP_AUTHOR & "  " & md & "  Build date " & BUILD_DATE, _
+                             160, MARGIN_Y + 37, 400, 13, "#8B949E", 9, False, 1, False)
+    Set chipPass = NewChip(ST_PASS)
+    Set chipWarn = NewChip(ST_WARN)
+    Set chipFail = NewChip(ST_FAIL)
+    Set lblMode = NewLabel(Me, "  MicroStation connected", 0, 0, 150, 16, "#3FB950", 10, False, 1, False)
+    lblMode.ControlTipText = "MicroStation connected"
+    Set btnTheme = NewButton(Me, "", 0, 0, 112, 26, "btn:theme", "btn")
+    Fnt btnTheme, 10, True, "Segoe UI Symbol"
+    btnTheme.ControlTipText = "Switch between light and dark mode"
+End Sub
+
+Private Function NewChip(ByVal st As String) As Object
+    Dim c As Object
+    Set c = Me.Controls.Add("Forms.Label.1", NextCtlName())
+    c.Caption = "0 " & st
+    c.TextAlign = 2
+    c.BackStyle = 1
+    c.BorderStyle = 1
+    c.WordWrap = False
+    c.Width = 64
+    c.Height = 18
+    Fnt c, 10, True
+    Reg c, "chip", st
+    Set NewChip = c
+End Function
+
+' ==========================================================================
+'  Left input tabs
+' ==========================================================================
+Private Sub BuildLeft()
+    Dim caps As Variant, i As Long, pg As Object, fr As Object
+    caps = Array("Site", "Basin", "Embankment", "Hydraulics", "Outlet Works", "Options")
+    Set mpLeft = Me.Controls.Add("Forms.MultiPage.1", NextCtlName())
+    mpLeft.Left = MARGIN_X
+    mpLeft.Top = MARGIN_Y + HDR_H
+    mpLeft.Width = LEFT_W
+    mpLeft.Height = 300
+    mpLeft.Pages.Clear
+    For i = 0 To 5
+        Set pg = mpLeft.Pages.Add("pgL" & CStr(i), CStr(caps(i)))
+        pg.ScrollBars = 2
+        pg.KeepScrollBarsVisible = 2
+        Set mLeftFr(i) = pg
+    Next i
+    mpLeft.Style = 2
+    mpLeft.TabFixedHeight = TAB_H
+    Fnt mpLeft, 10, True
+    mpLeft.Value = 0
+    Hook mpLeft, "mp:left"
+    Reg mpLeft, "mp", ""
+    BuildTabBar 0, caps
+End Sub
+
+' Location inputs are set automatically by the AOI pick; kept (hidden) because the design still reads them.
+Private Sub BuildHidden()
+    Set frHidden = Me.Controls.Add("Forms.Frame.1", NextCtlName())
+    frHidden.Left = 0
+    frHidden.Top = 0
+    frHidden.Width = GRP_W + 20
+    frHidden.Height = 200
+    frHidden.Visible = False
+    Set mPage = frHidden
+    mPageY = 0
+    BeginGroup "Location"
+    RowDSpin "Basin origin X", "x0", -100000000#, 100000000#, 3, 10, "ft"
+    RowDSpin "Basin origin Y", "y0", -100000000#, 100000000#, 3, 10, "ft"
+    RowDSpin "Flow axis rotation", "rotation", -360, 360, 2, 5, ChrW(&HB0)
+    RowCombo "Design-file units", "units", UNIT_CHOICES()
+    EndGroup
+End Sub
+
+Private Sub BuildSiteTab()
+    BeginPage 0
+    BeginGroup "Existing ground from contours (TIN)"
+    RowCombo "Ground source", "ground_src", GROUND_SOURCES(), _
+             "Contours in file = triangulate contour linework inside the picked area-of-interest shape"
+    RowFilterText
+    RowDSpin "AOI buffer", "aoi_buffer", 0, 2000, 1, 10, "ft", _
+             "Contours this far outside the shape are also used so catch slopes stay on the TIN"
+    RowDSpin "Contour vertex spacing", "cont_spacing", 1, 50, 1, 1, "ft", _
+             "Contours are resampled at this spacing before triangulation"
+    RowCheck "aoi_place", "Centre in shape, align to long axis (outlet downhill)", True
+    RowCombo "Terrain model Z", "terrain_z", TERRAIN_Z_MODES(), _
+             "As displayed = basin is built on the contours exactly where they appear in the view. " & _
+             "Auto-correct = rescale a Scalable Mesh whose Z is stored in feet inside a metre mesh (shown 3.28x too high) " & _
+             "to its true elevation; the basin will then sit below the displayed contours."
+    Set btnPick = NewButton(mGrp, ChrW(&H2316) & "  Pick AOI Shape & Read Contours", FLD_X, mGrpY, FLD_W, 34, "btn:pick", "primary")
+    btnPick.WordWrap = True
+    Fnt btnPick, 10, True, "Segoe UI Symbol"
+    mGrpY = mGrpY + 34 + ROW_GAP
+    Set lblTinInfo = NewLabel(mGrp, "No contours loaded.", FLD_X, mGrpY, FLD_W, 60, "", 10, False, 1, True, "tininfo")
+    mGrpY = mGrpY + 60 + ROW_GAP
+    EndGroup
+    BeginGroup "Existing ground (planar)"
+    RowDSpin "Ground El. at basin centre", "z_eg", -1000, 30000, 2, 0.5, "ft"
+    RowDSpin "Ground slope toward outlet", "gx", -30, 30, 2, 0.5, "%", "Positive = ground falls toward the dam / outlet"
+    RowDSpin "Cross slope (falls to +Y)", "gy", -30, 30, 2, 0.5, "%"
+    EndGroup
+    EndPage
+End Sub
+
+Private Sub BuildBasinTab()
+    BeginPage 1
+    BeginGroup "Basin type & floor"
+    RowCombo "Facility type", "basin_type", BASIN_TYPES()
+    RowDSpin "Bottom length (L)", "L", 20, 2000, 1, 5, "ft"
+    RowDSpin "Bottom width at outlet", "W", 5, 1000, 1, 2, "ft"
+    RowDSpin "Inlet / outlet width ratio", "inlet_ratio", 0.2, 1#, 2, 0.05, "", "Wedge shape - wider at the outlet (Sec. 11.6.5)"
+    RowDSpin "Floor corner radius", "corner_r", 0#, 500#, 1, 1#, "ft", _
+             "0 = sharp corners. Radius grows with each offset up the slopes (R + m x h), keeping slopes uniform"
+    RowISpin "Arc segments per corner", "corner_seg", 1, 32, "", "Facets used to approximate each rounded corner"
+    RowDSpin "Bottom El. at outlet", "z_bot", -1000, 30000, 2, 0.1, "ft"
+    RowDSpin "Bottom slope", "s_bot", 0#, 10#, 2, 0.1, "%", "Dry basins 0.5% - 2%"
+    RowDSpin "Permanent pool El. (wet)", "z_pool", -1000, 30000, 2, 0.1, "ft"
+    EndGroup
+    BeginGroup "Side slopes"
+    RowDSpin "Interior slope", "m_in", 1#, 10#, 1, 0.5, "H:1V"
+    RowDSpin "Exterior slope", "m_ex", 1#, 10#, 1, 0.5, "H:1V"
+    RowCheck "geotech_ok", "Geotechnical / structural approval for slopes steeper than 3:1 (2:1 max)"
+    EndGroup
+    BeginGroup "Safety bench"
+    RowCheck "bench", "Provide safety bench (ledge)"
+    RowDSpin "Bench elevation", "z_bench", -1000, 30000, 2, 0.1, "ft"
+    RowDSpin "Bench width", "bench_w", 2, 30, 1, 1, "ft"
+    EndGroup
+    EndPage
+End Sub
+
+Private Sub BuildEmbankmentTab()
+    BeginPage 2
+    BeginGroup "Embankment"
+    RowDSpin "Top width", "top_w", 4, 50, 1, 1, "ft", "Minimum 10 ft (Sec. 11.6.4)"
+    RowDSpin "Top El. override (0 = auto)", "z_top_override", 0, 30000, 2, 0.1, "ft", "Auto = 100-yr WSEL + required freeboard"
+    RowCheck "soils_ok", "Fill / foundation soils ML or CL (A-4 or finer) verified"
+    RowCheck "stability_ok", "Seepage & slope stability analysis complete (FS " & ChrW(&H2265) & " 1.5)"
+    EndGroup
+    BeginGroup "Cutoff / core trench"
+    RowCheck "trench", "Provide cutoff trench under the embankment centreline"
+    RowDSpin "Trench depth", "trench_d", 1, 20, 1, 0.5, "ft", "Undercut minimum 4 ft (Sec. 11.6.4)"
+    RowDSpin "Trench bottom width", "trench_bw", 2, 20, 1, 0.5, "ft"
+    EndGroup
+    EndPage
+End Sub
+
+Private Sub BuildHydraulicsTab()
+    BeginPage 3
+    BeginGroup "Water surface elevations (from routing)"
+    RowDSpin "WQ volume WSEL", "z_wq", -1000, 30000, 2, 0.1, "ft"
+    RowDSpin "Design storm (Q2/Q10) WSEL", "z_des", -1000, 30000, 2, 0.1, "ft", "Storage WSEL used to set the auxiliary spillway crest"
+    RowDSpin "100-yr peak WSEL", "z_100", -1000, 30000, 2, 0.1, "ft"
+    RowDSpin "100-yr peak inflow Q100", "q100", 0, 100000, 1, 5, "cfs"
+    EndGroup
+    BeginGroup "Emergency (auxiliary) spillway"
+    RowCheck "es", "Provide emergency spillway"
+    RowCheck "es_full_q100", "Size for full Q100 (principal spillway blocked)"
+    RowDSpin "Freeboard with spillway", "fb_es", 0.5, 5, 1, 0.5, "ft"
+    RowDSpin "Freeboard without spillway", "fb_noes", 0.5, 5, 1, 0.5, "ft"
+    RowDSpin "Crest El. override (0 = auto)", "z_es_override", 0, 30000, 2, 0.1, "ft", "Auto = design-storm WSEL + 1.0 ft"
+    RowDSpin "Bottom width override (0 = auto)", "es_w_override", 0, 500, 1, 1, "ft"
+    RowDSpin "Minimum bottom width", "es_min_w", 4, 100, 1, 1, "ft"
+    RowDSpin "Channel side slopes", "m_es", 2, 6, 1, 0.5, "H:1V"
+    RowCombo "Location", "es_side", ES_SIDES()
+    RowDSpin "Offset along side (+ = toward outlet)", "es_offset", -1000, 1000, 1, 5, "ft", "Place in natural ground (high side / abutment)"
+    RowCombo "Lining", "es_lining", ES_LININGS()
+    EndGroup
+    EndPage
+End Sub
+
+Private Sub BuildOutletTab()
+    BeginPage 4
+    BeginGroup "Riser - VDOT Std. SWM-1"
+    RowDSpin "Inside length", "riser_li", 2, 12, 2, 0.5, "ft"
+    RowDSpin "Inside width", "riser_wi", 2, 12, 2, 0.5, "ft"
+    RowDSpin "Wall thickness", "riser_t", 0.33, 2, 3, 0.083, "ft"
+    RowDSpin "Riser crest El.", "z_riser", -1000, 30000, 2, 0.1, "ft"
+    RowDSpin "Base slab thickness", "base_t", 0.5, 5, 2, 0.25, "ft"
+    RowDSpin "Base slab projection", "base_proj", 0, 5, 2, 0.25, "ft"
+    RowDSpin "WQ orifice diameter", "wq_orifice_in", 0.5, 24, 2, 0.25, "in"
+    RowCheck "trash_rack", "Trash rack at WQ orifice + top grate"
+    EndGroup
+    BeginGroup "Barrel - RCP"
+    RowCombo "Pipe material / joints", "pipe_mat", PIPE_MATERIALS()
+    RowISpin "Inside diameter", "barrel_d_in", 12, 108, "in"
+    RowDSpin "Invert at riser", "inv_in", -1000, 30000, 2, 0.1, "ft"
+    RowDSpin "Slope", "barrel_s", 0.1, 10, 2, 0.1, "%"
+    RowCheck "cradle", "Full-length concrete cradle (Std. SWM-DR)"
+    RowDSpin "Cradle side clearance", "cradle_side", 0.25, 3, 2, 0.25, "ft"
+    RowDSpin "Cradle thickness below pipe", "cradle_base", 0.25, 3, 2, 0.25, "ft"
+    EndGroup
+    BeginGroup "Seepage control & outlet protection"
+    RowCombo "Seepage control", "seepage", SEEPAGE_TYPES()
+    RowISpin "Number of collars (0 = auto)", "n_collars", 0, 20
+    RowDSpin "Collar projection", "collar_p", 0.5, 6, 2, 0.25, "ft"
+    RowDSpin "Collar thickness", "collar_t", 0.5, 3, 2, 0.25, "ft"
+    RowCheck "apron", "Riprap outlet apron + spillway exit apron"
+    RowDSpin "Riprap thickness", "apron_t", 0.5, 4, 2, 0.25, "ft"
+    EndGroup
+    EndPage
+End Sub
+
+Private Sub BuildOptionsTab()
+    BeginPage 5
+    BeginGroup "Water quality"
+    RowCheck "forebay", "Sediment forebay (stone berm at inlet end)"
+    RowDSpin "Forebay berm height", "fb_berm_h", 0.5, 4, 2, 0.25, "ft"
+    EndGroup
+    BeginGroup "Display"
+    RowCheck "water", "Model water surfaces (WQ, design, 100-yr, permanent pool)"
+    RowCheck "levels_off", "Turn levels off after placing: " & Join(LEVELS_OFF(), ", ")
+    RowCheck "item_type", "Attach item types (library '" & ITEM_LIB & "'): '" & CONTOUR_ITEM_TYPE & _
+             "' (elevation only) on the proposed contour lines; " & _
+             "the WQ / design / 100-yr water surfaces and the cutoff trench get their own types with only their own values"
+    EndGroup
+    BuildLevelGroup
+    BeginGroup "Proposed contours"
+    RowCheck "contours", "Create proposed-grade contours with elevation labels"
+    RowDSpin "Contour interval", "ct_int", 0.1, 10#, 2, 0.5, "ft"
+    RowISpin "Major contour every", "ct_major", 1, 20, "", "Major contours are labeled; all contours are ByLevel on " & LV_PROP
+    RowCombo "Labels", "ct_label", CT_LABEL_MODES()
+    RowDSpin "Text height", "ct_text_h", 0.1, 50#, 2, 0.5, "ft", "e.g. 2 ft reads at 1"" = 20' ~ 0.1"" plotted"
+    RowDSpin "Label spacing", "ct_label_sp", 10#, 2000#, 0, 10#, "ft", "Distance between repeated labels on one contour"
+    RowCheck "ct_exist", "Existing-ground contours within the basin footprint (" & LV_EXIST & ", needs contours in file TIN)"
+    EndGroup
+    BeginGroup "Calculation table"
+    RowDSpin "Table text height", "tbl_text_h", 0.1, 50#, 2, 0.5, "ft", _
+             "Body text height; the table scales with it (level " & TBL_LEVEL & ")"
+    RowCheck "tbl_checks", "Include VDOT compliance checks"
+    RowCheck "tbl_storage", "Include stage-storage table"
+    EndGroup
+    EndPage
+End Sub
+
+' Python _level_group: live on/off switches for the levels that are turned off after placing.
+Private Sub BuildLevelGroup()
+    Dim names As Variant, i As Long, nm As String, desc As String, ck As Object, cap As String, h As Double
+    Dim refs As Object, spec As Variant
+    BeginGroup "Level display (in MicroStation)"
+    names = LEVELS_OFF()
+    On Error Resume Next
+    Set refs = LEVEL_REFS()
+    On Error GoTo 0
+    For i = LBound(names) To UBound(names)
+        nm = CStr(names(i))
+        spec = SWM_LEVEL_SPEC(nm)
+        If IsArray(spec) Then
+            desc = CStr(spec(2))
+        Else
+            desc = ""
+            If Not refs Is Nothing Then
+                If refs.Exists(nm) Then desc = CStr(refs.Item(nm))
+            End If
+        End If
+        cap = nm & "  " & ChrW(&H2014) & "  " & desc
+        h = Mx(ROW_H - 3, EstLines(cap, GRP_W - 34, 10) * LINE_H + 4)
+        Set ck = mGrp.Controls.Add("Forms.CheckBox.1", NextCtlName())
+        ck.Caption = cap
+        ck.Left = LBL_X
+        ck.Top = mGrpY
+        ck.Width = GRP_W - 16
+        ck.Height = h
+        ck.WordWrap = True
+        ck.BackStyle = 0
+        Fnt ck, 10, False
+        ck.Value = True
+        If Not mLvl.Exists(nm) Then mLvl.Add nm, ck
+        Hook ck, "lvl:" & nm
+        Reg ck, "check", ""
+        mGrpY = mGrpY + h + ROW_GAP
+    Next i
+    Set btnLvlOn = NewButton(mGrp, "All levels on", LBL_X, mGrpY, 96, 24, "btn:lvlon", "btn")
+    Set btnLvlOff = NewButton(mGrp, "All levels off", LBL_X + 102, mGrpY, 96, 24, "btn:lvloff", "btn")
+    mGrpY = mGrpY + 24 + ROW_GAP
+    EndGroup
+End Sub
+
+' ==========================================================================
+'  Right result tabs
+' ==========================================================================
+Private Sub BuildRight()
+    Dim caps As Variant, i As Long, pg As Object
+    caps = Array("Preview", "Cross Section", "Dimensions", "Compliance", "Summary", "Stage-Storage", "Calc Table")
+    Set mpRight = Me.Controls.Add("Forms.MultiPage.1", NextCtlName())
+    mpRight.Left = MARGIN_X + LEFT_W + 6
+    mpRight.Top = MARGIN_Y + HDR_H
+    mpRight.Width = 400
+    mpRight.Height = 300
+    mpRight.Pages.Clear
+    For i = 0 To 6
+        Set pg = mpRight.Pages.Add("pgR" & CStr(i), CStr(caps(i)))
+    Next i
+    mpRight.Style = 2
+    mpRight.TabFixedHeight = TAB_H
+    Fnt mpRight, 10, True
+    mpRight.Value = 0
+    Hook mpRight, "mp:right"
+    Reg mpRight, "mp", ""
+    BuildTabBar 1, caps
+    BuildPreviewCtl 0, mpRight.Pages(0)
+    BuildPreviewCtl 1, mpRight.Pages(1)
+    BuildPreviewCtl 2, mpRight.Pages(2)
+    BuildPreviewCtl 3, mpRight.Pages(6)
+    BuildDimsSide mpRight.Pages(2)
+    BuildCompPage mpRight.Pages(3)
+    Set lblSumHdr(0) = NewHdr(mpRight.Pages(4), "Item")
+    Set lblSumHdr(1) = NewHdr(mpRight.Pages(4), "Value")
+    Set lstSum = NewList(mpRight.Pages(4), 2, "")
+    Set lblStoreHdr(0) = NewHdr(mpRight.Pages(5), "Elevation (ft)")
+    Set lblStoreHdr(1) = NewHdr(mpRight.Pages(5), "Area (sf)")
+    Set lblStoreHdr(2) = NewHdr(mpRight.Pages(5), "Storage (cf)")
+    Set lstStore = NewList(mpRight.Pages(5), 3, "")
+End Sub
+
+Private Sub BuildPreviewCtl(ByVal idx As Long, pg As Object)
+    Dim ops As Variant, caps As Variant, tips As Variant, j As Long, b As Object, im As Object
+    ops = Array("pl", "pr", "pu", "pd", "zin", "zout", "fit")
+    caps = Array(ChrW(&H25C4), ChrW(&H25BA), ChrW(&H25B2), ChrW(&H25BC), "+", ChrW(&H2212), "Fit")
+    tips = Array("Pan left", "Pan right", "Pan up", "Pan down", "Zoom in", "Zoom out", "Fit (reset zoom and pan)")
+    Set mHint(idx) = NewLabel(pg, "Drag to pan  " & ChrW(&HB7) & "  double-click = fit", 4, 4, 200, 14, "#6E7681", 9, False, 1, False)
+    For j = 0 To 6
+        Set b = pg.Controls.Add("Forms.CommandButton.1", NextCtlName())
+        b.Caption = CStr(caps(j))
+        b.Width = IIf(j = 6, 32, 22)
+        b.Height = 20
+        b.Top = 2
+        b.Left = 0
+        b.TakeFocusOnClick = False
+        b.ControlTipText = CStr(tips(j))
+        Fnt b, 9, True, "Segoe UI Symbol"
+        Hook b, "zb:" & CStr(ops(j)) & "|" & CStr(idx)
+        Reg b, "btn", ""
+        mZB.Add Array(b, idx, CStr(ops(j)))
+    Next j
+    Set im = pg.Controls.Add("Forms.Image.1", NextCtlName())
+    im.Left = 4
+    im.Top = 24
+    im.Width = 200
+    im.Height = 200
+    im.PictureSizeMode = 0
+    im.PictureAlignment = 0
+    im.BorderStyle = 1
+    im.SpecialEffect = 0
+    im.ControlTipText = "Drag to pan, double-click to fit"
+    Hook im, "img:" & CStr(idx)
+    Reg im, "img", ""
+    Set mImg(idx) = im
+    mZoom(idx) = 1#
+    mPanX(idx) = 0#
+    mPanY(idx) = 0#
+    mPrevDirty(idx) = True
+End Sub
+
+Private Sub BuildDimsSide(pg As Object)
+    Dim i As Long
+    Set lblDimHint = NewLabel(pg, ChrW(&H270E) & "  Select a row, type the new value below and press Enter / Apply. " & _
+        "Bottom / Top of embankment / Crest / Overall sizes solve the basin floor length (L) and outlet width (W); " & _
+        "top width, bench and radii update their inputs.", 0, 0, 200, 54, "#8B949E", 9, False, 1, True)
+    Set lblDimHdr(0) = NewHdr(pg, "Dimension")
+    Set lblDimHdr(1) = NewHdr(pg, "Length (ft)")
+    Set lblDimHdr(2) = NewHdr(pg, "Width (ft)")
+    For i = 1 To 2
+        lblDimHdr(i).TextAlign = 3
+    Next i
+    Set lstDims = NewList(pg, 3, "lst:dims")
+    Set lblDimSel = NewLabel(pg, "Select a dimension to edit.", 0, 0, 200, 28, "#C9D1D9", 10, True, 1, True)
+    Set lblDimL = NewLabel(pg, "Length (ft)", 0, 0, 60, 16, "#8B949E", 10, False, 3, False)
+    Set lblDimW = NewLabel(pg, "Width (ft)", 0, 0, 60, 16, "#8B949E", 10, False, 3, False)
+    Set txtDimL = NewDimBox(pg, "dim:L")
+    Set txtDimW = NewDimBox(pg, "dim:W")
+    Set btnDimApply = NewButton(pg, "Apply", 0, 0, 64, 22, "btn:dimapply", "primary")
+    btnDimApply.Enabled = False
+End Sub
+
+Private Function NewDimBox(pg As Object, ByVal k As String) As Object
+    Dim tb As Object
+    Set tb = pg.Controls.Add("Forms.TextBox.1", NextCtlName())
+    tb.Width = 80
+    tb.Height = ROW_H
+    tb.SpecialEffect = 0
+    tb.BorderStyle = 1
+    tb.TextAlign = 3
+    tb.Enabled = False
+    Fnt tb, 10, False
+    Hook tb, k
+    Reg tb, "input", ""
+    Set NewDimBox = tb
+End Function
+
+Private Sub BuildCompPage(pg As Object)
+    Dim caps As Variant, i As Long
+    caps = Array("Status", "Check", "Detail", "Reference")
+    For i = 0 To 3
+        Set lblCompHdr(i) = NewHdr(pg, CStr(caps(i)))
+    Next i
+    Set lstComp = NewList(pg, 4, "lst:comp")
+    Set lblCompDetail = NewLabel(pg, "", 0, 0, 200, 60, "", 10, False, 1, True, "compdetail")
+    Set lblCompNote = NewLabel(pg, "Concept-level checks. Final design requires reservoir routing, seepage / slope-stability " & _
+        "analysis, structural design and approval by VDOT / DEQ.", 0, 0, 200, 26, "#6E7681", 8.5, False, 1, True)
+End Sub
+
+' ==========================================================================
+'  Footer
+' ==========================================================================
+Private Sub BuildFooter()
+    Set lblStatus = NewLabel(Me, "", MARGIN_X, 0, 300, FOOT_H, "", 10, False, 1, False, "status")
+    Set btnRep = NewButton(Me, "Export Report" & ChrW(&H2026), 0, 0, 104, FOOT_H, "btn:rep", "btn")
+    Set btnTbl = NewButton(Me, ChrW(&H25A6) & "  Place Calc Table", 0, 0, 128, FOOT_H, "btn:tbl", "btn")
+    Fnt btnTbl, 10, True, "Segoe UI Symbol"
+    btnTbl.ControlTipText = "Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)"
+    Set btnUndo = NewButton(Me, "Remove Last", 0, 0, 90, FOOT_H, "btn:undo", "danger")
+    btnUndo.ControlTipText = "Remove the last basin or calculation table that was placed"
+    Set btnGen = NewButton(Me, "Generate 3D Basin", 0, 0, 126, FOOT_H, "btn:gen", "primary")
+    Set btnClose = NewButton(Me, "Close", 0, 0, 64, FOOT_H, "btn:close", "btn")
+End Sub
+
+' ==========================================================================
+'  Custom tab bars (Python QTabBar look: grey captions, selected = light text + 2 px blue underline)
+' ==========================================================================
+Private Sub BuildTabBar(ByVal side As Long, caps As Variant)
+    Dim i As Long, lb As Object, w() As Double
+    Set mTabLbl(side) = New Collection
+    ReDim w(LBound(caps) To UBound(caps))
+    For i = LBound(caps) To UBound(caps)
+        Set lb = Me.Controls.Add("Forms.Label.1", NextCtlName())
+        lb.Caption = CStr(caps(i))
+        Fnt lb, 10, True
+        lb.WordWrap = False
+        lb.AutoSize = True
+        w(i) = lb.Width
+        lb.AutoSize = False
+        lb.BackStyle = 0
+        lb.TextAlign = 2
+        lb.Height = TABBAR_H - 6
+        Hook lb, "tab:" & CStr(side) & "|" & CStr(i)
+        mTabLbl(side).Add lb
+    Next i
+    mTabTW(side) = w
+    Set lb = Me.Controls.Add("Forms.Label.1", NextCtlName())
+    lb.Caption = ""
+    lb.BackStyle = 1
+    lb.Height = 2
+    Set mTabUL(side) = lb
+End Sub
+
+Private Sub LayoutTabBar(ByVal side As Long, ByVal x As Double, ByVal y As Double, ByVal wAvail As Double)
+    Dim i As Long, n As Long, sumT As Double, pad As Double, cx As Double, w As Variant, lb As Object, sc As Double
+    If mTabLbl(side) Is Nothing Then Exit Sub
+    w = mTabTW(side)
+    n = mTabLbl(side).Count
+    For i = LBound(w) To UBound(w)
+        sumT = sumT + w(i)
+    Next i
+    sc = 1#
+    If sumT + 6# * n > wAvail And sumT > 0 Then sc = (wAvail - 6# * n) / sumT
+    If sc < 0.8 Then sc = 0.8
+    pad = (wAvail - sumT * sc) / (2# * n)
+    If pad > 14 Then pad = 14
+    If pad < 3 Then pad = 3
+    cx = x
+    For i = 1 To n
+        Set lb = mTabLbl(side).Item(i)
+        lb.Font.Size = 10# * sc
+        lb.Left = cx
+        lb.Top = y + 4
+        lb.Width = w(LBound(w) + i - 1) * sc + 2# * pad
+        cx = cx + lb.Width
+    Next i
+    StyleTabs side
+End Sub
+
+Private Sub StyleTabs(ByVal side As Long)
+    Dim i As Long, sel As Long, lb As Object
+    On Error Resume Next
+    If mTabLbl(side) Is Nothing Then Exit Sub
+    If side = 0 Then sel = CLng(mpLeft.Value) Else sel = CLng(mpRight.Value)
+    For i = 1 To mTabLbl(side).Count
+        Set lb = mTabLbl(side).Item(i)
+        If i - 1 = sel Then
+            lb.ForeColor = TC("#F0F6FC")
+        Else
+            lb.ForeColor = TC("#8B949E")
+        End If
+    Next i
+    Set lb = mTabLbl(side).Item(sel + 1)
+    mTabUL(side).BackColor = TC("#2F81F7")
+    mTabUL(side).Left = lb.Left
+    mTabUL(side).Width = lb.Width
+    mTabUL(side).Top = lb.Top + lb.Height
+    Err.Clear
+End Sub
+
+Private Sub TabClicked(ByVal nm As String)
+    Dim p As Long, side As Long, idx As Long
+    p = InStr(1, nm, "|")
+    If p = 0 Then Exit Sub
+    side = CLng(Val(VBA.Left$(nm, p - 1)))
+    idx = CLng(Val(VBA.Mid$(nm, p + 1)))
+    FreezePaint True
+    If side = 0 Then
+        If CLng(mpLeft.Value) <> idx Then mpLeft.Value = idx
+    Else
+        If CLng(mpRight.Value) <> idx Then mpRight.Value = idx
+    End If
+    StyleTabs side
+    FreezePaint False
+End Sub
+
+' Shrink the header title font (16 pt max) until it fits the space left of the status chips.
+Private Sub FitTitle(ByVal tw As Double)
+    Dim sz As Double
+    On Error Resume Next
+    sz = 16
+    lblTitle.WordWrap = False
+    Do
+        lblTitle.Font.Size = sz
+        lblTitle.AutoSize = True
+        If lblTitle.Width <= tw Or sz <= 10 Then Exit Do
+        sz = sz - 1
+    Loop
+    lblTitle.AutoSize = False
+    lblTitle.Width = tw
+    lblTitle.Height = 26
+    Err.Clear
+End Sub
+
+' ==========================================================================
+'  Layout (re-run on every resize)
+' ==========================================================================
+Private Sub LayoutAll()
+    Dim iw As Double, ih As Double, x As Double, fy As Double, my As Double, mh As Double
+    Dim rx As Double, rw As Double, i As Long, tw As Double, pw As Double, ph As Double
+    If Not mBuilt Then Exit Sub
+    On Error Resume Next
+    iw = Me.InsideWidth
+    ih = Me.InsideHeight
+    ' ---- header (right side: chips, mode, theme button)
+    btnTheme.Left = iw - MARGIN_X - btnTheme.Width
+    btnTheme.Top = MARGIN_Y + 8
+    lblMode.Left = btnTheme.Left - 8 - lblMode.Width
+    lblMode.Top = MARGIN_Y + 3
+    chipFail.Left = lblMode.Left - 6 - chipFail.Width
+    chipWarn.Left = chipFail.Left - 6 - chipWarn.Width
+    chipPass.Left = chipWarn.Left - 6 - chipPass.Width
+    chipPass.Top = MARGIN_Y + 2
+    chipWarn.Top = chipPass.Top
+    chipFail.Top = chipPass.Top
+    tw = chipPass.Left - 10 - lblTitle.Left
+    If tw < 60 Then tw = 60
+    If tw <> mTitleW Then
+        FitTitle tw
+        mTitleW = tw
+    End If
+    lblSub.Width = btnTheme.Left - 10 - lblSub.Left
+    lblCredit.Width = lblSub.Width
+    ' ---- footer
+    fy = ih - MARGIN_Y - FOOT_H
+    btnClose.Top = fy: btnGen.Top = fy: btnUndo.Top = fy: btnTbl.Top = fy: btnRep.Top = fy
+    btnClose.Left = iw - MARGIN_X - btnClose.Width
+    btnGen.Left = btnClose.Left - 6 - btnGen.Width
+    btnUndo.Left = btnGen.Left - 6 - btnUndo.Width
+    btnTbl.Left = btnUndo.Left - 6 - btnTbl.Width
+    btnRep.Left = btnTbl.Left - 6 - btnRep.Width
+    lblStatus.Left = MARGIN_X
+    lblStatus.Top = fy + 5
+    lblStatus.Height = FOOT_H - 5
+    x = btnRep.Left - 8 - MARGIN_X
+    If x < 20 Then x = 20
+    lblStatus.Width = x
+    ' ---- left inputs / right results
+    my = MARGIN_Y + HDR_H
+    mh = fy - 8 - my
+    If mh < 120 Then mh = 120
+    mpLeft.Left = MARGIN_X
+    mpLeft.Top = my + TABBAR_H
+    mpLeft.Width = LEFT_W
+    mpLeft.Height = mh - TABBAR_H
+    LayoutTabBar 0, MARGIN_X, my, LEFT_W
+    pw = LEFT_W - 4
+    ph = mh - TABBAR_H - 6
+    If ph < 40 Then ph = 40
+    rx = MARGIN_X + LEFT_W + 6
+    rw = iw - MARGIN_X - rx
+    If rw < 220 Then rw = 220
+    mpRight.Left = rx
+    mpRight.Top = my + TABBAR_H
+    mpRight.Width = rw
+    mpRight.Height = mh - TABBAR_H
+    LayoutTabBar 1, rx, my, rw
+    LayoutRight rw - 4, ph
+    mLayoutW = iw
+    mLayoutH = ih
+    Err.Clear
+End Sub
+
+Private Sub LayoutRight(ByVal pw As Double, ByVal ph As Double)
+    Dim sx As Double, sw As Double, y As Double, hh As Double, lh As Double, c0 As Double, c1 As Double, c2 As Double, c3 As Double
+    On Error Resume Next
+    LayoutPreview 0, 0, pw, ph
+    LayoutPreview 1, 0, pw, ph
+    LayoutPreview 3, 0, pw, ph
+    ' ---- Dimensions: preview 50 % | editable list 50 %
+    LayoutPreview 2, 0, Int(pw * 0.5), ph
+    sx = Int(pw * 0.5) + 6
+    sw = pw - sx - 20
+    hh = EstLines(lblDimHint.Caption, sw, 9) * 12 + 4
+    lblDimHint.Left = sx: lblDimHint.Top = 4: lblDimHint.Width = sw: lblDimHint.Height = hh
+    y = 4 + hh + 4
+    c1 = 50: c2 = 50
+    c0 = sw - c1 - c2 - 4
+    If c0 < 60 Then c0 = 60
+    PlaceHdrs lblDimHdr, Array(c0, c1, c2), sx, y
+    lh = ph - (y + 18) - (36 + 2 * (ROW_H + 6) + ROW_H + 8)
+    If lh < 50 Then lh = 50
+    lstDims.Left = sx: lstDims.Top = y + 18: lstDims.Width = sw: lstDims.Height = lh
+    lstDims.ColumnWidths = CStr(CLng(c0)) & " pt;" & CStr(CLng(c1)) & " pt;" & CStr(CLng(c2 - 4)) & " pt"
+    y = y + 18 + lh + 6
+    lblDimSel.Left = sx: lblDimSel.Top = y: lblDimSel.Width = sw: lblDimSel.Height = 28
+    y = y + 30
+    lblDimL.Left = sx: lblDimL.Top = y + 3: lblDimL.Width = 70
+    txtDimL.Left = sx + 76: txtDimL.Top = y: txtDimL.Width = 90
+    y = y + ROW_H + 6
+    lblDimW.Left = sx: lblDimW.Top = y + 3: lblDimW.Width = 70
+    txtDimW.Left = sx + 76: txtDimW.Top = y: txtDimW.Width = 90
+    y = y + ROW_H + 6
+    btnDimApply.Left = sx + 76: btnDimApply.Top = y: btnDimApply.Width = 90
+    ' ---- Compliance
+    c0 = 46
+    c3 = Int((pw - 8) * 0.22)
+    c1 = Int((pw - 8) * 0.28)
+    c2 = (pw - 8) - c0 - c1 - c3 - 18
+    If c2 < 60 Then c2 = 60
+    PlaceHdrs lblCompHdr, Array(c0, c1, c2, c3 + 18), 4, 4
+    lh = ph - 22 - 4 - 64 - 30
+    If lh < 50 Then lh = 50
+    lstComp.Left = 4: lstComp.Top = 22: lstComp.Width = pw - 8: lstComp.Height = lh
+    lstComp.ColumnWidths = CStr(CLng(c0)) & " pt;" & CStr(CLng(c1)) & " pt;" & CStr(CLng(c2)) & " pt;" & CStr(CLng(c3)) & " pt"
+    lblCompDetail.Left = 4: lblCompDetail.Top = 22 + lh + 4: lblCompDetail.Width = pw - 8: lblCompDetail.Height = 62
+    lblCompNote.Left = 4: lblCompNote.Top = ph - 28: lblCompNote.Width = pw - 8: lblCompNote.Height = 26
+    ' ---- Summary
+    c0 = Int((pw - 8) * 0.45)
+    c1 = (pw - 8) - c0
+    PlaceHdrs lblSumHdr, Array(c0, c1), 4, 4
+    lstSum.Left = 4: lstSum.Top = 22: lstSum.Width = pw - 8: lstSum.Height = ph - 26
+    lstSum.ColumnWidths = CStr(CLng(c0)) & " pt;" & CStr(CLng(c1 - 18)) & " pt"
+    ' ---- Stage-storage
+    c0 = Int((pw - 8) / 3)
+    PlaceHdrs lblStoreHdr, Array(c0, c0, (pw - 8) - 2 * c0), 4, 4
+    lstStore.Left = 4: lstStore.Top = 22: lstStore.Width = pw - 8: lstStore.Height = ph - 26
+    lstStore.ColumnWidths = CStr(CLng(c0)) & " pt;" & CStr(CLng(c0)) & " pt;" & CStr(CLng(c0 - 18)) & " pt"
+    Err.Clear
+End Sub
+
+Private Sub PlaceHdrs(hdrs As Variant, widths As Variant, ByVal x As Double, ByVal y As Double)
+    Dim i As Long
+    For i = LBound(widths) To UBound(widths)
+        hdrs(i).Left = x
+        hdrs(i).Top = y
+        hdrs(i).Width = widths(i)
+        hdrs(i).Height = 18
+        x = x + widths(i)
+    Next i
+End Sub
+
+Private Sub LayoutPreview(ByVal idx As Long, ByVal x As Double, ByVal w As Double, ByVal h As Double)
+    Dim it As Variant, ops As Variant, j As Long, bx As Double, b As Object, iw As Double, ih As Double
+    On Error Resume Next
+    ops = Array("fit", "zout", "zin", "pd", "pu", "pr", "pl")
+    bx = x + w - 4
+    For j = 0 To 6
+        For Each it In mZB
+            If it(1) = idx And it(2) = ops(j) Then
+                Set b = it(0)
+                bx = bx - b.Width
+                b.Left = bx
+                b.Top = 3
+                bx = bx - 2
+            End If
+        Next it
+    Next j
+    mHint(idx).Left = x + 6
+    mHint(idx).Top = 7
+    mHint(idx).Width = Mx(20, bx - x - 10)
+    mHint(idx).Visible = (bx - x - 10 >= 70)
+    iw = w - 8
+    ih = h - 30
+    If iw < 20 Then iw = 20
+    If ih < 20 Then ih = 20
+    If Abs(mImg(idx).Width - iw) > 0.1 Or Abs(mImg(idx).Height - ih) > 0.1 Then mPrevDirty(idx) = True
+    mImg(idx).Left = x + 4
+    mImg(idx).Top = 26
+    mImg(idx).Width = iw
+    mImg(idx).Height = ih
+    Err.Clear
+End Sub
+
+' ==========================================================================
+'  Theme (Python QSS + tc() via modPreview.TC)
+' ==========================================================================
+Private Sub ApplyThemeColors()
+    Dim it As Variant
+    For Each it In mThemed
+        ApplyRole it(0), CStr(it(1)), CStr(it(2))
+    Next it
+    StyleTabs 0
+    StyleTabs 1
+    If modPreview.gDark Then
+        btnTheme.Caption = ChrW(&H2600) & "  Light mode"
+    Else
+        btnTheme.Caption = ChrW(&H263E) & "  Dark mode"
+    End If
+End Sub
+
+Private Sub ApplyRole(ByVal ctl As Object, ByVal role As String, ByVal hx As String)
+    Dim sc As Variant
+    On Error Resume Next
+    Select Case role
+        Case "form"
+            ctl.BackColor = TC("#0D1117")
+            ctl.ForeColor = TC("#E6EDF3")
+        Case "lbl", "title"
+            If Len(hx) = 0 Then hx = "#E6EDF3"
+            ctl.ForeColor = TC(hx)
+        Case "status"
+            ctl.ForeColor = TC(mStatusHex)
+        Case "tininfo"
+            ctl.ForeColor = TC(mTinHex)
+        Case "compdetail"
+            If Len(mCompSt) > 0 Then
+                sc = StatusColors(mCompSt)
+                ctl.ForeColor = sc(0)
+            Else
+                ctl.ForeColor = TC(mCompHex)
+            End If
+        Case "hdr"
+            ctl.BackColor = TC("#161B22")
+            ctl.ForeColor = TC("#8B949E")
+        Case "group"
+            ctl.BackColor = TC("#0D1117")
+            ctl.ForeColor = TC("#58A6FF")
+            ctl.BorderColor = TC("#30363D")
+        Case "pane"
+            ctl.BackColor = TC("#161B22")
+            ctl.ForeColor = TC("#E6EDF3")
+            ctl.BorderColor = TC("#30363D")
+        Case "input"
+            StyleInput ctl
+        Case "spin"
+            ctl.BackColor = TC("#21262D")
+            ctl.ForeColor = TC("#8B949E")
+        Case "check"
+            ctl.ForeColor = TC("#E6EDF3")
+            ctl.BackStyle = 0
+        Case "btn"
+            ctl.BackColor = TC("#21262D")
+            ctl.ForeColor = TC("#E6EDF3")
+        Case "danger"
+            ctl.BackColor = TC("#21262D")
+            ctl.ForeColor = TC("#F85149")
+        Case "primary"
+            StylePrimary ctl
+        Case "list"
+            ctl.BackColor = TC("#0D1117")
+            ctl.ForeColor = TC("#E6EDF3")
+            ctl.BorderColor = TC("#30363D")
+        Case "img"
+            ctl.BackColor = TC("#0D1117")
+            ctl.BorderColor = TC("#30363D")
+        Case "mp"
+            ctl.BackColor = TC("#161B22")
+            ctl.ForeColor = TC("#E6EDF3")
+        Case "chip"
+            sc = StatusColors(hx)
+            ctl.ForeColor = sc(0)
+            ctl.BackColor = sc(1)
+            ctl.BorderColor = sc(0)
+    End Select
+    Err.Clear
+End Sub
+
+Private Sub StyleInput(ctl As Object)
+    On Error Resume Next
+    If ctl.Enabled Then
+        ctl.BackColor = TC("#0D1117")
+        ctl.ForeColor = TC("#E6EDF3")
+    Else
+        ctl.BackColor = TC("#161B22")
+        ctl.ForeColor = TC("#6E7681")
+    End If
+    ctl.BorderColor = TC("#30363D")
+    Err.Clear
+End Sub
+
+Private Sub StylePrimary(ctl As Object)
+    On Error Resume Next
+    If ctl.Enabled Then
+        ctl.BackColor = TC("#238636")
+        ctl.ForeColor = RGB(255, 255, 255)
+    Else
+        ctl.BackColor = TC("#1B3A24")
+        ctl.ForeColor = TC("#6E7681")
+    End If
+    Err.Clear
+End Sub
+
+Private Sub SetStatus(ByVal txt As String, ByVal hx As String)
+    mStatusHex = hx
+    lblStatus.Caption = txt
+    lblStatus.ControlTipText = txt
+    lblStatus.ForeColor = TC(hx)
+End Sub
+
+Private Sub SetTinInfo(ByVal txt As String, ByVal hx As String)
+    mTinHex = hx
+    lblTinInfo.Caption = txt
+    lblTinInfo.ForeColor = TC(hx)
+End Sub
+
+Private Sub SetEnabledBtn(b As Object, ByVal en As Boolean, ByVal role As String)
+    If b.Enabled = en Then Exit Sub
+    b.Enabled = en
+    ApplyRole b, role, ""
+End Sub
+
+' Python setEnabled on an input (spin box = TextBox + SpinButton).
+Private Sub EnableKey(ByVal key As String, ByVal en As Boolean)
+    Dim c As Object
+    If Not mW.Exists(key) Then Exit Sub
+    Set c = mW.Item(key)
+    If c.Enabled <> en Then
+        c.Enabled = en
+        If TypeName(c) = "CheckBox" Then ApplyRole c, "check", "" Else StyleInput c
+    End If
+    If mSpinCtl.Exists(key) Then mSpinCtl.Item(key).Enabled = en
+End Sub
+
+' ==========================================================================
+'  Event dispatch (called by clsCtl through modMain)
+' ==========================================================================
+Public Sub CtlEvent(ByVal k As String, ByVal ev As String)
+    Dim p As Long, kind As String, nm As String
+    If Not mBuilt Then Exit Sub
+    p = InStr(1, k, ":")
+    If p = 0 Then Exit Sub
+    kind = VBA.Left$(k, p - 1)
+    nm = VBA.Mid$(k, p + 1)
+    Select Case kind
+        Case "txt"
+            If ev = "Change" Then OnTextChange nm
+        Case "dim"
+            ' typed values are applied with Enter / Apply
+        Case "spn"
+            If ev = "SpinUp" Then
+                StepSpin nm, 1
+            ElseIf ev = "SpinDown" Then
+                StepSpin nm, -1
+            End If
+        Case "cmb", "chk"
+            If mBlock Or mLoading Then Exit Sub
+            CommitPending
+            RequestRecompute 40
+        Case "lvl"
+            If ev = "Click" Then LevelClicked nm
+        Case "btn"
+            If ev = "Click" Then ButtonClick nm
+        Case "zb"
+            If ev = "Click" Then
+                If CommitPending() Or mRecalcPending Then Recompute
+                p = InStr(1, nm, "|")
+                If p > 0 Then ZoomOp CLng(Val(VBA.Mid$(nm, p + 1))), VBA.Left$(nm, p - 1)
+            End If
+        Case "img"
+            If ev = "DblClick" Then ZoomOp CLng(Val(nm)), "fit"
+        Case "lst"
+            If nm = "dims" Then
+                If ev = "Click" Then DimSelect
+                If ev = "DblClick" Then
+                    DimSelect
+                    FocusDimBox
+                End If
+            ElseIf nm = "comp" Then
+                If ev = "Click" Then CompSelect
+            End If
+        Case "tab"
+            If ev = "Click" Then TabClicked nm
+        Case "mp"
+            If ev = "Change" Then
+                StyleTabs IIf(nm = "right", 1, 0)
+                If CommitPending() Or mRecalcPending Then Recompute
+                If nm = "right" Then RenderActive
+            End If
+    End Select
+End Sub
+
+Public Sub CtlMouse(ByVal k As String, ByVal ev As String, ByVal btn As Long, ByVal sh As Long, _
+                    ByVal mx As Double, ByVal my As Double)
+    Dim kind As String, nm As String, p As Long, idx As Long, dx As Double, dy As Double
+    If Not mBuilt Then Exit Sub
+    p = InStr(1, k, ":")
+    If p = 0 Then Exit Sub
+    kind = VBA.Left$(k, p - 1)
+    nm = VBA.Mid$(k, p + 1)
+    If ev = "MouseDown" Then
+        ' emulate focus-out: a click anywhere else commits a typed spin-box value
+        If Not (kind = "txt" And mDirty.Exists(nm)) Then
+            If CommitPending() Or mRecalcPending Then Recompute
+        End If
+    End If
+    If kind <> "img" Then Exit Sub
+    idx = CLng(Val(nm))
+    Select Case ev
+        Case "MouseDown"
+            If btn = 1 Then
+                mDragOn = True
+                mDragIdx = idx
+                mDragX = mx
+                mDragY = my
+            End If
+        Case "MouseMove"
+            If mPendingRender And btn = 0 Then RenderActive
+        Case "MouseUp"
+            If mDragOn And mDragIdx = idx Then
+                mDragOn = False
+                dx = (mx - mDragX) * mDpi / 72#
+                dy = (my - mDragY) * mDpi / 72#
+                If Abs(dx) + Abs(dy) >= 3 Then
+                    mPanX(idx) = mPanX(idx) + dx
+                    mPanY(idx) = mPanY(idx) + dy
+                    mPrevDirty(idx) = True
+                    RenderIdx idx
+                End If
+            End If
+    End Select
+End Sub
+
+Public Sub CtlKey(ByVal k As String, ByVal keyCode As Long, ByVal sh As Long)
+    Dim kind As String, nm As String, p As Long
+    If Not mBuilt Then Exit Sub
+    p = InStr(1, k, ":")
+    If p = 0 Then Exit Sub
+    kind = VBA.Left$(k, p - 1)
+    nm = VBA.Mid$(k, p + 1)
+    If kind = "txt" Then
+        Select Case keyCode
+            Case 13, 9
+                If CommitPending() Then RequestRecompute 10
+            Case 38
+                If mSpinCtl.Exists(nm) Then StepSpin nm, 1
+            Case 40
+                If mSpinCtl.Exists(nm) Then StepSpin nm, -1
+        End Select
+    ElseIf kind = "dim" Then
+        If keyCode = 13 Then DimApply
+    End If
+End Sub
+
+Private Sub ButtonClick(ByVal nm As String)
+    If CommitPending() Or mRecalcPending Then Recompute
+    Select Case nm
+        Case "theme": ToggleTheme
+        Case "pick": PickAoi
+        Case "lvlon": ToggleLevels LEVELS_OFF(), True, True
+        Case "lvloff": ToggleLevels LEVELS_OFF(), False, True
+        Case "dimapply": DimApply
+        Case "rep": ExportReport
+        Case "tbl": PlaceTable
+        Case "undo": RemoveLast
+        Case "gen": DoGenerate
+        Case "close"
+            BeforeClose
+            Me.Hide
+            modMain.CloseSWM
+    End Select
+End Sub
+
+Private Sub LevelClicked(ByVal nm As String)
+    Dim onOff As Boolean
+    If mBlock Or mLoading Then Exit Sub
+    If Not mLvl.Exists(nm) Then Exit Sub
+    onOff = CBool(mLvl.Item(nm).Value)
+    ToggleLevels Array(nm), onOff, False
+End Sub
+
+' ==========================================================================
+'  Spin-box emulation (TextBox + SpinButton)
+' ==========================================================================
+Private Sub OnTextChange(ByVal nm As String)
+    Dim sp As Variant
+    If mBlock Or mLoading Then Exit Sub
+    If Not mSpec.Exists(nm) Then Exit Sub
+    sp = mSpec.Item(nm)
+    If sp(0) = "t" Then
+        mPlaceholder.Visible = (Len(mW.Item(nm).Text) = 0)
+    Else
+        mDirty.Item(nm) = True
+    End If
+End Sub
+
+' Commit every typed-but-uncommitted spin box; True when any value changed.
+Private Function CommitPending() As Boolean
+    Dim ks As Variant, i As Long, chg As Boolean
+    chg = False
+    If mDirty.Count = 0 Then
+        CommitPending = False
+        Exit Function
+    End If
+    ks = mDirty.Keys
+    mDirty.RemoveAll
+    For i = LBound(ks) To UBound(ks)
+        If CommitText(CStr(ks(i))) Then chg = True
+    Next i
+    CommitPending = chg
+End Function
+
+Private Function CommitText(ByVal key As String) As Boolean
+    Dim ok As Boolean, v As Double, old As Double
+    old = CDbl(mVal.Item(key))
+    v = ParseNum(key, CStr(mW.Item(key).Text), ok)
+    If Not ok Then v = old
+    SetNum key, v
+    CommitText = (Abs(CDbl(mVal.Item(key)) - old) > 0.0000000001)
+End Function
+
+Private Function ParseNum(ByVal key As String, ByVal s As String, ByRef ok As Boolean) As Double
+    Dim sp As Variant, sfx As String, c As String, i As Long, t As String
+    ok = False
+    ParseNum = 0#
+    sp = mSpec.Item(key)
+    sfx = CStr(sp(5))
+    s = Trim$(s)
+    If Len(sfx) > 0 Then
+        If LCase$(VBA.Right$(s, Len(sfx))) = LCase$(sfx) Then s = Trim$(VBA.Left$(s, Len(s) - Len(sfx)))
+    End If
+    If InStr(1, s, ".") = 0 Then s = Replace(s, ",", ".") Else s = Replace(s, ",", "")
+    t = ""
+    For i = 1 To Len(s)
+        c = VBA.Mid$(s, i, 1)
+        If InStr(1, "0123456789.-+eE", c) > 0 Then
+            t = t & c
+        ElseIf c <> " " Then
+            Exit Function
+        End If
+    Next i
+    If Len(t) = 0 Then Exit Function
+    c = VBA.Left$(t, 1)
+    If InStr(1, "0123456789.-+", c) = 0 Then Exit Function
+    ParseNum = Val(t)
+    ok = True
+End Function
+
+Private Function FmtNum(ByVal v As Double, ByVal dec As Long) As String
+    Dim s As String
+    If dec <= 0 Then
+        s = Format$(v, "0")
+    Else
+        s = Format$(v, "0." & String$(dec, "0"))
+    End If
+    s = Replace(s, ",", ".")
+    If VBA.Left$(s, 1) = "-" Then
+        If Val(s) = 0 Then s = VBA.Mid$(s, 2)
+    End If
+    FmtNum = s
+End Function
+
+Private Function NumStr(ByVal v As Double, ByVal dec As Long) As String
+    NumStr = FmtNum(v, dec)
+End Function
+
+' QDoubleSpinBox.setValue: clamp, round to decimals, show "value suffix".
+Private Sub SetNum(ByVal key As String, ByVal v As Double)
+    Dim sp As Variant, sv As Boolean, dec As Long, s As String
+    sp = mSpec.Item(key)
+    If v < CDbl(sp(1)) Then v = CDbl(sp(1))
+    If v > CDbl(sp(2)) Then v = CDbl(sp(2))
+    dec = CLng(sp(3))
+    v = RoundN(v, dec)
+    mVal.Item(key) = v
+    s = FmtNum(v, dec)
+    If Len(CStr(sp(5))) > 0 Then s = s & " " & CStr(sp(5))
+    sv = mBlock
+    mBlock = True
+    mW.Item(key).Text = s
+    mBlock = sv
+    If mDirty.Exists(key) Then mDirty.Remove key
+End Sub
+
+Private Function GetNum(ByVal key As String) As Double
+    GetNum = CDbl(mVal.Item(key))
+End Function
+
+Private Sub StepSpin(ByVal key As String, ByVal dirn As Long)
+    Dim sp As Variant, sv As Boolean
+    If mLoading Then Exit Sub
+    If Not mSpec.Exists(key) Then Exit Sub
+    If Not mW.Item(key).Enabled Then Exit Sub
+    CommitPending
+    sp = mSpec.Item(key)
+    SetNum key, GetNum(key) + dirn * CDbl(sp(4))
+    sv = mBlock
+    mBlock = True
+    mSpinCtl.Item(key).Value = 50
+    mBlock = sv
+    RequestRecompute 150
+End Sub
+
+' ==========================================================================
+'  values() / recompute
+' ==========================================================================
+Private Function GetValues() As Object
+    Dim out As Object, k As Variant, sp As Variant, c As Object
+    Set out = CreateObject("Scripting.Dictionary")
+    For Each k In mW.Keys
+        sp = mSpec.Item(k)
+        Set c = mW.Item(k)
+        Select Case CStr(sp(0))
+            Case "d": out.Item(CStr(k)) = CDbl(mVal.Item(k))
+            Case "i": out.Item(CStr(k)) = CLng(mVal.Item(k))
+            Case "c"
+                If c.ListIndex >= 0 Then out.Item(CStr(k)) = CStr(c.List(c.ListIndex)) Else out.Item(CStr(k)) = CStr(c.Text)
+            Case "b": out.Item(CStr(k)) = CBool(c.Value)
+            Case "t": out.Item(CStr(k)) = CStr(c.Text)
+        End Select
+    Next k
+    Set GetValues = out
+End Function
+
+Private Sub Recompute()
+    Dim vals As Object, wet As Boolean, esOn As Boolean, anti As Boolean, useTin As Boolean, k As Variant
+    Dim dsn As clsBasinDesign, emsg As String, spS As String, md As String
+    If mLoading Or mBusy Or Not mBuilt Then Exit Sub
+    mBusy = True
+    mRecalcPending = False
+    On Error GoTo FillErr
+    Set vals = GetValues()
+    wet = (VBA.Left$(CStr(vals.Item("basin_type")), 3) = "Wet")
+    EnableKey "z_pool", wet
+    EnableKey "z_bench", CBool(vals.Item("bench"))
+    EnableKey "bench_w", CBool(vals.Item("bench"))
+    esOn = CBool(vals.Item("es"))
+    For Each k In Array("es_full_q100", "fb_es", "z_es_override", "es_w_override", "es_min_w", "m_es", "es_side", "es_offset", "es_lining")
+        EnableKey CStr(k), esOn
+    Next k
+    EnableKey "fb_noes", Not esOn
+    anti = (VBA.Left$(CStr(vals.Item("seepage")), 4) = "Anti")
+    For Each k In Array("n_collars", "collar_p", "collar_t")
+        EnableKey CStr(k), anti
+    Next k
+    useTin = False
+    If VBA.Left$(CStr(vals.Item("ground_src")), 8) = "Contours" Then useTin = Not (mTin Is Nothing)
+    For Each k In Array("z_eg", "gx", "gy")
+        EnableKey CStr(k), Not useTin
+    Next k
+
+    On Error GoTo GeoErr
+    Set dsn = New clsBasinDesign
+    dsn.Init vals, mTin
+    On Error GoTo FillErr
+    Set mDesign = dsn
+    SetEnabledBtn btnGen, True, "primary"
+    SetEnabledBtn btnTbl, True, "btn"
+    FillDims dsn
+    FillCompliance dsn
+    FillTables dsn
+    chipPass.Caption = CStr(dsn.CountStatus(ST_PASS)) & " " & ST_PASS
+    chipWarn.Caption = CStr(dsn.CountStatus(ST_WARN)) & " " & ST_WARN
+    chipFail.Caption = CStr(dsn.CountStatus(ST_FAIL)) & " " & ST_FAIL
+    If IsNull(dsn.z_sp) Then
+        spS = "none"
+    Else
+        spS = F(CDbl(dsn.z_sp), 2) & " x " & F(CDbl(dsn.R.Item("es_B")), 0) & " ft"
+    End If
+    md = "  " & ChrW(&HB7) & "  "
+    SetStatus "Top " & F(dsn.z_top, 2) & md & "Q100 " & F(CDbl(dsn.P.Item("z_100")), 2) & md & _
+              "Aux. spillway " & spS & md & "100-yr storage " & F(CDbl(dsn.R.Item("V_100")) / 43560#, 2) & " ac-ft" & md & _
+              "Cut " & F(CDbl(dsn.R.Item("cut_cy")), 0) & " CY / Fill " & F(CDbl(dsn.R.Item("fill_cy")), 0) & " CY", "#8B949E"
+    MarkPreviewsDirty
+    RenderActive
+    mLastSig = ValuesSig()
+    mBusy = False
+    Exit Sub
+GeoErr:
+    emsg = Err.Description
+    Resume GeoFail
+GeoFail:
+    On Error Resume Next
+    Set mDesign = Nothing
+    SetStatus "Geometry error: " & emsg, "#F85149"
+    SetEnabledBtn btnGen, False, "primary"
+    SetEnabledBtn btnTbl, False, "btn"
+    mPrevDirty(3) = True
+    RenderIdx 3
+    mBusy = False
+    Exit Sub
+FillErr:
+    emsg = Err.Description
+    Resume FillFail
+FillFail:
+    On Error Resume Next
+    SetStatus "Display error: " & emsg, "#F85149"
+    MarkPreviewsDirty
+    RenderActive
+    mBusy = False
+End Sub
+
+' ==========================================================================
+'  Compliance / Summary / Stage-storage
+' ==========================================================================
+Private Sub FillCompliance(dsn As clsBasinDesign)
+    Dim order As Variant, oi As Long, c As Variant, n As Long
+    Set mCompRows = New Collection
+    lstComp.Clear
+    order = Array(ST_FAIL, ST_WARN, ST_PASS, ST_INFO)
+    For oi = 0 To 3
+        For Each c In dsn.Checks
+            If CStr(c(0)) = CStr(order(oi)) Then
+                mCompRows.Add c
+                lstComp.AddItem CStr(c(0))
+                n = lstComp.ListCount - 1
+                lstComp.List(n, 1) = CStr(c(1))
+                lstComp.List(n, 2) = CStr(c(2))
+                lstComp.List(n, 3) = CStr(c(3))
+            End If
+        Next c
+    Next oi
+    If lstComp.ListCount > 0 Then
+        lstComp.ListIndex = 0
+    End If
+    CompSelect
+End Sub
+
+Private Sub CompSelect()
+    Dim i As Long, c As Variant
+    i = lstComp.ListIndex
+    If i < 0 Or i >= mCompRows.Count Then
+        mCompSt = ""
+        lblCompDetail.Caption = ""
+    Else
+        c = mCompRows.Item(i + 1)
+        mCompSt = CStr(c(0))
+        lblCompDetail.Caption = CStr(c(0)) & "   " & CStr(c(1)) & vbLf & CStr(c(2)) & vbLf & CStr(c(3))
+    End If
+    ApplyRole lblCompDetail, "compdetail", ""
+End Sub
+
+Private Sub FillTables(dsn As clsBasinDesign)
+    Dim rw As Variant, n As Long, ss As Object
+    lstSum.Clear
+    For Each rw In dsn.summary_rows()
+        lstSum.AddItem CStr(rw(0))
+        lstSum.List(lstSum.ListCount - 1, 1) = CStr(rw(1))
+    Next rw
+    lstStore.Clear
+    If dsn.R.Exists("stage_storage") Then
+        Set ss = dsn.R.Item("stage_storage")
+        For Each rw In ss
+            lstStore.AddItem F(CDbl(rw(0)), 2)
+            n = lstStore.ListCount - 1
+            lstStore.List(n, 1) = F(CDbl(rw(1)), 0)
+            lstStore.List(n, 2) = F(CDbl(rw(2)), 0)
+        Next rw
+    End If
+End Sub
+
+' ==========================================================================
+'  Editable dimensions (Python _fill_dims / _dim_edited / _solve_dim)
+' ==========================================================================
+Private Function BBoxOf(pts As Variant) As Variant
+    Dim i As Long, x0 As Double, y0 As Double, x1 As Double, y1 As Double, q As Variant
+    x0 = 1E+300: y0 = 1E+300: x1 = -1E+300: y1 = -1E+300
+    If IsArray(pts) Then
+        For i = LBound(pts) To UBound(pts)
+            q = pts(i)
+            If CDbl(q(0)) < x0 Then x0 = CDbl(q(0))
+            If CDbl(q(0)) > x1 Then x1 = CDbl(q(0))
+            If CDbl(q(1)) < y0 Then y0 = CDbl(q(1))
+            If CDbl(q(1)) > y1 Then y1 = CDbl(q(1))
+        Next i
+    End If
+    If x0 > x1 Then
+        x0 = 0#: y0 = 0#: x1 = 0#: y1 = 0#
+    End If
+    BBoxOf = Array(x0, y0, x1, y1)
+End Function
+
+Private Function RingOf(dsn As clsBasinDesign, ByVal attr As String) As Variant
+    Select Case attr
+        Case "R0": RingOf = dsn.R0
+        Case "R_top_in": RingOf = dsn.R_top_in
+        Case "crest_out": RingOf = dsn.crest_out
+        Case "toe": RingOf = dsn.toe
+        Case Else: RingOf = CallByName(dsn, attr, VbGet)
+    End Select
+End Function
+
+Private Sub FillDims(dsn As clsBasinDesign)
+    Dim names As Variant, attrs As Variant, i As Long, bb As Variant, rf As Double, sel As Long, rw As Variant, sv As Boolean
+    Set mDimRows = New Collection
+    names = Array("Bottom (floor)", "Top of emb. (inside)", "Crest (outside)", "Overall (outside toe)")
+    attrs = Array("R0", "R_top_in", "crest_out", "toe")
+    For i = 0 To 3
+        bb = BBoxOf(RingOf(dsn, CStr(attrs(i))))
+        mDimRows.Add Array(CStr(names(i)), F(bb(2) - bb(0), 1), CStr(attrs(i)) & "|L", F(bb(3) - bb(1), 1), CStr(attrs(i)) & "|W")
+    Next i
+    mDimRows.Add Array("Top width (crest berm)", "", "", F(CDbl(dsn.P.Item("top_w")), 1), "top_w|")
+    If dsn.has_bench Then
+        mDimRows.Add Array("Bench width", "", "", F(CDbl(dsn.P.Item("bench_w")), 1), "bench_w|")
+        mDimRows.Add Array("Bench elevation", "", "", F(dsn.z_bench, 2), "z_bench|")
+    End If
+    rf = 0#
+    If dsn.R.Exists("corner_r") Then
+        If Not IsNull(dsn.R.Item("corner_r")) And Not IsEmpty(dsn.R.Item("corner_r")) Then rf = CDbl(dsn.R.Item("corner_r"))
+    End If
+    If rf > 0.05 Or CDbl(dsn.P.Item("corner_r")) > 0 Then
+        mDimRows.Add Array("Corner R - floor", "R " & F(rf, 1), "r_floor|", "", "")
+        mDimRows.Add Array("Corner R - top of emb.", "R " & F(rf + CDbl(dsn.P.Item("m_in")) * (dsn.z_top - dsn.z_out), 1), "r_top|", "", "")
+    End If
+    mDimRows.Add Array("Depth (floor to top)", "", "", F(dsn.z_top - dsn.z_out, 2), "")
+    sel = mDimSel
+    sv = mBlock
+    mBlock = True
+    lstDims.Clear
+    For Each rw In mDimRows
+        lstDims.AddItem CStr(rw(0))
+        lstDims.List(lstDims.ListCount - 1, 1) = CStr(rw(1))
+        lstDims.List(lstDims.ListCount - 1, 2) = CStr(rw(3))
+    Next rw
+    If sel >= 0 And sel < lstDims.ListCount Then lstDims.ListIndex = sel
+    mBlock = sv
+    DimSelect
+End Sub
+
+Private Sub DimSelect()
+    Dim i As Long, rw As Variant
+    i = lstDims.ListIndex
+    mDimSel = i
+    If i < 0 Or i >= mDimRows.Count Then
+        lblDimSel.Caption = "Select a dimension to edit."
+        SetDimBox txtDimL, "", False
+        SetDimBox txtDimW, "", False
+        SetEnabledBtn btnDimApply, False, "primary"
+        Exit Sub
+    End If
+    rw = mDimRows.Item(i + 1)
+    lblDimSel.Caption = CStr(rw(0))
+    SetDimBox txtDimL, CStr(rw(1)), Len(CStr(rw(2))) > 0
+    SetDimBox txtDimW, CStr(rw(3)), Len(CStr(rw(4))) > 0
+    SetEnabledBtn btnDimApply, (Len(CStr(rw(2))) > 0) Or (Len(CStr(rw(4))) > 0), "primary"
+End Sub
+
+Private Sub SetDimBox(tb As Object, ByVal txt As String, ByVal en As Boolean)
+    Dim sv As Boolean
+    sv = mBlock
+    mBlock = True
+    If VBA.Left$(txt, 2) = "R " Then txt = VBA.Mid$(txt, 3)
+    tb.Text = txt
+    tb.Enabled = en
+    mBlock = sv
+    StyleInput tb
+End Sub
+
+Private Sub FocusDimBox()
+    On Error Resume Next
+    If txtDimL.Enabled Then
+        txtDimL.SetFocus
+    ElseIf txtDimW.Enabled Then
+        txtDimW.SetFocus
+    End If
+    Err.Clear
+End Sub
+
+Private Sub DimApply()
+    Dim i As Long, rw As Variant, oldL As String, oldW As String, chg As Boolean, msg As String
+    If mDesign Is Nothing Then Exit Sub
+    i = lstDims.ListIndex
+    If i < 0 Or i >= mDimRows.Count Then Exit Sub
+    rw = mDimRows.Item(i + 1)
+    oldL = CStr(rw(1))
+    If VBA.Left$(oldL, 2) = "R " Then oldL = VBA.Mid$(oldL, 3)
+    oldW = CStr(rw(3))
+    msg = ""
+    If Len(CStr(rw(2))) > 0 And Trim$(txtDimL.Text) <> oldL Then
+        If DimEdited(CStr(rw(2)), txtDimL.Text, msg) Then chg = True
+    End If
+    If Len(CStr(rw(4))) > 0 And Trim$(txtDimW.Text) <> oldW Then
+        If DimEdited(CStr(rw(4)), txtDimW.Text, msg) Then chg = True
+    End If
+    ' refresh immediately so the list never shows the typed-but-unapplied value
+    Recompute
+    If Len(msg) > 0 Then SetStatus msg, "#F85149"
+End Sub
+
+Private Function DimEdited(ByVal key As String, ByVal txt As String, ByRef msg As String) As Boolean
+    Dim t As Double, s As String, i As Long, c As String, p As Long, target As String, axis As String
+    Dim v As Double, ok As Boolean, dsn As clsBasinDesign
+    DimEdited = False
+    Set dsn = mDesign
+    If dsn Is Nothing Then Exit Function
+    s = ""
+    For i = 1 To Len(txt)
+        c = VBA.Mid$(txt, i, 1)
+        If c = "," Then c = "."
+        If InStr(1, "0123456789.-", c) > 0 Then s = s & c
+    Next i
+    If Len(s) = 0 Then Exit Function
+    If Not IsNumeric(Replace(s, ".", VBA.Mid$(CStr(1.5), 2, 1))) Then Exit Function
+    t = Val(s)
+    p = InStr(1, key, "|")
+    target = VBA.Left$(key, p - 1)
+    axis = VBA.Mid$(key, p + 1)
+    Select Case target
+        Case "top_w", "bench_w", "z_bench"
+            SetNum target, t
+        Case "r_floor"
+            SetNum "corner_r", Mx(0#, t)
+        Case "r_top"
+            SetNum "corner_r", Mx(0#, t - CDbl(dsn.P.Item("m_in")) * (dsn.z_top - dsn.z_out))
+        Case Else
+            v = SolveDim(target, axis, t, ok, msg)
+            If ok Then SetNum axis, v
+    End Select
+    DimEdited = True
+End Function
+
+' Find L or W so the bounding-box length / width of ring `attr` equals target (secant iteration).
+Private Function SolveDim(ByVal attr As String, ByVal axis As String, ByVal target As Double, _
+                          ByRef ok As Boolean, ByRef msg As String) As Double
+    Dim sp As Variant, lo As Double, hi As Double, vals As Object, idx As Long, emsg As String
+    Dim v0 As Double, m0 As Double, v1 As Double, m1 As Double, slope As Double, it As Long
+    ok = False
+    sp = mSpec.Item(axis)
+    lo = CDbl(sp(1))
+    hi = CDbl(sp(2))
+    Set vals = GetValues()
+    If axis = "L" Then idx = 0 Else idx = 1
+    On Error GoTo SErr
+    v0 = CDbl(vals.Item(axis))
+    m0 = MeasDim(vals, attr, axis, v0, idx)
+    v1 = Mn(hi, Mx(lo, v0 + (target - m0)))
+    For it = 1 To 8
+        m1 = MeasDim(vals, attr, axis, v1, idx)
+        If Abs(m1 - target) < 0.02 Then Exit For
+        If Abs(v1 - v0) > 0.000000001 Then slope = (m1 - m0) / (v1 - v0) Else slope = 1#
+        If Abs(slope) < 0.000001 Then slope = 1#
+        v0 = v1
+        m0 = m1
+        v1 = Mn(hi, Mx(lo, v1 + (target - m1) / slope))
+    Next it
+    SolveDim = RoundN(v1, CLng(sp(3)))
+    ok = True
+    Exit Function
+SErr:
+    emsg = Err.Description
+    Resume SFail
+SFail:
+    msg = "Could not solve " & axis & " for " & F(target, 1) & " ft: " & emsg
+    ok = False
+End Function
+
+Private Function MeasDim(vals As Object, ByVal attr As String, ByVal axis As String, ByVal v As Double, ByVal idx As Long) As Double
+    Dim vv As Object, k As Variant, ds As clsBasinDesign, bb As Variant
+    Set vv = CreateObject("Scripting.Dictionary")
+    For Each k In vals.Keys
+        vv.Item(k) = vals.Item(k)
+    Next k
+    vv.Item(axis) = v
+    Set ds = New clsBasinDesign
+    ds.Init vv, mTin
+    bb = BBoxOf(RingOf(ds, attr))
+    If idx = 0 Then MeasDim = bb(2) - bb(0) Else MeasDim = bb(3) - bb(1)
+End Function
+
+' ==========================================================================
+'  Previews (static bitmaps from modPreview)
+' ==========================================================================
+Private Sub MarkPreviewsDirty()
+    Dim i As Long
+    For i = 0 To 3
+        mPrevDirty(i) = True
+    Next i
+End Sub
+
+Private Function ActivePreviewIdx() As Long
+    ActivePreviewIdx = -1
+    If mpRight Is Nothing Then Exit Function
+    Select Case CLng(mpRight.Value)
+        Case 0: ActivePreviewIdx = 0
+        Case 1: ActivePreviewIdx = 1
+        Case 2: ActivePreviewIdx = 2
+        Case 6: ActivePreviewIdx = 3
+    End Select
+End Function
+
+Private Sub RenderActive()
+    Dim idx As Long
+    mPendingRender = False
+    If Not mBuilt Then Exit Sub
+    idx = ActivePreviewIdx()
+    If idx < 0 Then Exit Sub
+    If mPrevDirty(idx) Then RenderIdx idx
+End Sub
+
+Private Sub RenderIdx(ByVal idx As Long)
+    Dim modeS As String, fp As String, wPx As Long, hPx As Long
+    On Error GoTo RErr
+    mPrevDirty(idx) = False
+    If mDesign Is Nothing Then
+        If idx = 3 Then Set mImg(idx).Picture = LoadPicture("")
+        Exit Sub
+    End If
+    modeS = Choose(idx + 1, "plan", "section", "dims", "table")
+    wPx = PtToPx(mImg(idx).Width) - 2
+    hPx = PtToPx(mImg(idx).Height) - 2
+    If wPx < 16 Or hPx < 16 Then Exit Sub
+    fp = modPreview.RenderPreview(modeS, mDesign, wPx, hPx, mZoom(idx), mPanX(idx), mPanY(idx), mTin)
+    If Len(fp) > 0 Then Set mImg(idx).Picture = LoadPicture(fp)
+    Exit Sub
+RErr:
+    mPrevDirty(idx) = False
+End Sub
+
+Private Sub ZoomOp(ByVal idx As Long, ByVal op As String)
+    Dim k As Double, nz As Double, stp As Double
+    If idx < 0 Or idx > 3 Then Exit Sub
+    stp = 0.15 * PtToPx(mImg(idx).Width)
+    Select Case op
+        Case "zin", "zout"
+            If op = "zin" Then nz = mZoom(idx) * 1.25 Else nz = mZoom(idx) / 1.25
+            nz = Mn(ZOOM_MAX, Mx(ZOOM_MIN, nz))
+            k = nz / mZoom(idx)
+            mZoom(idx) = nz
+            mPanX(idx) = mPanX(idx) * k
+            mPanY(idx) = mPanY(idx) * k
+        Case "fit"
+            mZoom(idx) = 1#
+            mPanX(idx) = 0#
+            mPanY(idx) = 0#
+        Case "pl": mPanX(idx) = mPanX(idx) + stp
+        Case "pr": mPanX(idx) = mPanX(idx) - stp
+        Case "pu": mPanY(idx) = mPanY(idx) + stp
+        Case "pd": mPanY(idx) = mPanY(idx) - stp
+    End Select
+    mPrevDirty(idx) = True
+    RenderIdx idx
+End Sub
+
+Private Sub RenderLogoImg()
+    Dim fp As String
+    On Error Resume Next
+    fp = modPreview.RenderLogo(PtToPx(imgLogo.Width), PtToPx(imgLogo.Height))
+    If Len(fp) > 0 Then Set imgLogo.Picture = LoadPicture(fp)
+    Err.Clear
+End Sub
+
+' ==========================================================================
+'  Theme toggle (Python toggle_theme / apply_theme)
+' ==========================================================================
+Private Sub ToggleTheme()
+    modPreview.gDark = Not modPreview.gDark
+    On Error Resume Next
+    If modPreview.gDark Then SaveSetting SET_ORG, SET_APP, "theme", "dark" Else SaveSetting SET_ORG, SET_APP, "theme", "light"
+    Err.Clear
+    On Error GoTo 0
+    ApplyTheme
+End Sub
+
+Private Sub ApplyTheme()
+    ApplyThemeColors
+    RenderLogoImg
+    MarkPreviewsDirty
+    Recompute
+    RenderActive
+End Sub
+
+' ==========================================================================
+'  Level display (Python _read_level_display / _sync_level_checks / _toggle_levels)
+' ==========================================================================
+Private Sub ReadLevelDisplay()
+    Dim k As Variant, nm As String, v As Variant, sv As Boolean
+    sv = mBlock
+    mBlock = True
+    On Error Resume Next
+    For Each k In mLvl.Keys
+        nm = CStr(k)
+        v = Null
+        v = W_GetLevelDisplay(nm)
+        If IsNull(v) Or IsEmpty(v) Then
+            mLvl.Item(k).Value = True
+        Else
+            mLvl.Item(k).Value = CBool(v)
+        End If
+    Next k
+    Err.Clear
+    On Error GoTo 0
+    mBlock = sv
+End Sub
+
+Private Sub SyncLevelChecks(ByVal onOff As Boolean, Optional names As Variant)
+    Dim v As Variant, sv As Boolean, lst As Variant
+    If IsMissing(names) Then lst = LEVELS_OFF() Else lst = names
+    sv = mBlock
+    mBlock = True
+    For Each v In lst
+        If mLvl.Exists(CStr(v)) Then mLvl.Item(CStr(v)).Value = onOff
+    Next v
+    mBlock = sv
+End Sub
+
+Private Sub ToggleLevels(names As Variant, ByVal onOff As Boolean, ByVal sync As Boolean)
+    Dim n As Long, emsg As String, b As Boolean, onS As String
+    b = onOff
+    On Error GoTo TErr
+    n = W_SetLevelsDisplay(names, b)
+    If sync Then SyncLevelChecks b, names
+    If n > 0 Then
+        If b Then onS = "on" Else onS = "off"
+        SetStatus Join(names, ", ") & " turned " & onS & ".", "#3FB950"
+    Else
+        SetStatus "Level(s) not in this file yet " & ChrW(&H2014) & " generate a basin first.", "#D29922"
+    End If
+    Exit Sub
+TErr:
+    emsg = Err.Description
+    Resume TFail
+TFail:
+    SetStatus "Level display change failed: " & emsg, "#F85149"
+End Sub
+
+' ==========================================================================
+'  AOI pick + ground TIN (Python pick_aoi / _pick_failed / _load_ground)
+' ==========================================================================
+Private Sub PickAoi()
+    Dim unitS As String, poly As Variant, emsg As String
+    unitS = CStr(GetValues().Item("units"))
+    If Not W_Init(unitS) Then
+        MsgBox W_LastError, vbExclamation, APP_TITLE
+        Exit Sub
+    End If
+    On Error GoTo SelErr
+    poly = G_ShapeFromSelection()
+    On Error GoTo 0
+    If NPts(poly) > 0 Then
+        SetStatus "Using the selected closed shape as the area of interest" & ChrW(&H2026), mStatusHex
+        DoEvents
+        LoadGround poly
+        Exit Sub
+    End If
+    On Error GoTo StartErr
+    mPickMode = "aoi"
+    StartPickShape
+    On Error GoTo 0
+    SetStatus "Pick the area-of-interest shape in a view (reset to cancel)" & ChrW(&H2026), "#39C5CF"
+    Exit Sub
+SelErr:
+    poly = Empty
+    Resume Next
+StartErr:
+    emsg = Err.Description
+    Resume StartFail
+StartFail:
+    mPickMode = ""
+    PickFailed "Could not start the pick tool: " & emsg
+End Sub
+
+' Called by clsPickShape (via modMain.gForm) with the identified element.
+Public Sub OnShapePicked(el As Element)
+    Dim poly As Variant, emsg As String
+    mPickMode = ""
+    If Not mBuilt Then Exit Sub
+    emsg = "The picked element is not a closed shape."
+    On Error GoTo PErr
+    poly = G_ShapeFromElement(el)
+    On Error GoTo 0
+    If NPts(poly) > 0 Then
+        LoadGround poly
+    Else
+        PickFailed emsg
+    End If
+    Exit Sub
+PErr:
+    emsg = Err.Description
+    poly = Empty
+    Resume Next
+End Sub
+
+' Called by clsPickPoint with the data point (master units).
+Public Sub OnPointPicked(ByVal x As Double, ByVal y As Double, ByVal z As Double)
+    mPickMode = ""
+    If Not mBuilt Then Exit Sub
+    WriteTable True, x, y
+End Sub
+
+' Called by either pick tool on reset / failure.
+Public Sub OnPickFailed(ByVal msg As String)
+    Dim md As String
+    md = mPickMode
+    If Len(md) = 0 Then md = IIf(W_LastPickKind = "point", "table", "aoi")
+    mPickMode = ""
+    If Not mBuilt Then Exit Sub
+    If md = "table" Then
+        WriteTable False, 0#, 0#
+    Else
+        PickFailed msg
+    End If
+End Sub
+
+Private Sub PickFailed(ByVal msg As String)
+    SetStatus "AOI pick: " & msg, "#F85149"
+End Sub
+
+Private Sub LoadGround(poly As Variant)
+    Dim vals As Object, unitS As String, filt As String, buf As Double, spcV As Double, res As Variant
+    Dim cont As Collection, lv As String, npt As Long, cc As Variant, tin As clsGroundTIN, emsg As String
+    Dim ac As Variant, area As Double, cx As Double, cy As Double, ang As Double, a As Double, half As Double
+    Dim za As Double, zb As Double, x0 As Double, y0 As Double, zc As Double, dz As Double, zeg As Double
+    Dim msg As String, k As Variant, ks As String, sv As Boolean, md As String
+
+    Set vals = GetValues()
+    On Error GoTo LErr
+    SetBusy True
+    unitS = CStr(vals.Item("units"))
+    If Not W_Init(unitS) Then Err.Raise vbObjectError + 513, , W_LastError
+    filt = CStr(vals.Item("cont_filter"))
+    buf = CDbl(vals.Item("aoi_buffer"))
+    spcV = CDbl(vals.Item("cont_spacing"))
+    res = G_ReadContours(poly, filt, buf, spcV, 8000, (Left$(CStr(vals.Item("terrain_z")), 4) = "Auto"))
+    Set cont = res(0)
+    lv = CStr(res(1))
+    If Abs(G_TerrainZScale - 1#) > 0.000000001 Then
+        lv = lv & " (terrain Z " & ChrW(&HD7) & Format$(G_TerrainZScale, "0.0000") & " unit fix)"
+    ElseIf Abs(G_TerrainZDetected - 1#) > 0.000000001 Then
+        lv = lv & " (terrain Z as displayed; true El. " & ChrW(&H2248) & " " & ChrW(&HD7) & _
+             Format$(G_TerrainZDetected, "0.0000") & ")"
+    End If
+    npt = 0
+    For Each cc In cont
+        npt = npt + NPts(cc)
+    Next cc
+    If npt < 3 Then
+        Err.Raise vbObjectError + 514, , "No contour linework found on levels containing '" & filt & _
+            "' (and no terrain model) within " & F(buf, 0) & " ft of the shape (searched " & CStr(G_Models) & _
+            " model(s)/reference(s))."
+    End If
+    Set tin = New clsGroundTIN
+    tin.Init cont, poly, "levels: " & lv
+    SetBusy False
+    On Error GoTo 0
+
+    Set mTin = tin
+    ac = poly_area_centroid(poly)
+    area = Abs(CDbl(ac(0)))
+    cx = CDbl(ac(1))
+    cy = CDbl(ac(2))
+    mAoiArea = area
+    md = "  " & ChrW(&HB7) & "  "
+    SetTinInfo CStr(G_Elements) & " contour elements " & ChrW(&H2192) & " " & CStr(tin.NPts) & " TIN points (" & _
+        CStr(tin.NTris) & " triangles), El. " & F(tin.ZMin, 2) & " " & ChrW(&H2013) & " " & F(tin.ZMax, 2) & vbLf & _
+        "AOI " & F(area / 43560#, 2) & " ac" & md & tin.Source, "#3FB950"
+
+    sv = mBlock
+    mBlock = True
+    SetComboText mW.Item("ground_src"), CStr(GROUND_SOURCES()(1))
+    If CBool(vals.Item("aoi_place")) Then
+        ang = CDbl(min_area_rect_axis(poly)(0))
+        a = ang * 3.14159265358979 / 180#
+        half = 0.3 * Mx(CDbl(vals.Item("L")), 20#)
+        za = tin.Z(cx + half * Cos(a), cy + half * Sin(a))
+        zb = tin.Z(cx - half * Cos(a), cy - half * Sin(a))
+        If za > zb Then ang = ang + 180#
+        ang = ang + 180#
+        ang = ang - 360# * Int(ang / 360#) - 180#
+        SetNum "x0", cx
+        SetNum "y0", cy
+        SetNum "rotation", ang
+    End If
+    mBlock = sv
+
+    x0 = GetNum("x0")
+    y0 = GetNum("y0")
+    zc = tin.Z(x0, y0)
+    zeg = GetNum("z_eg")
+    dz = RoundN(zc - zeg, 2)
+    If Abs(dz) >= 0.05 Then
+        msg = "Existing ground at the basin centre is El. " & F(zc, 2) & " (TIN); the design elevations are set up for " & _
+              "El. " & F(zeg, 2) & "." & vbLf & vbLf & "Shift all design elevations (floor, bench, pool, WQ, design, Q100, riser, " & _
+              "barrel invert and any overrides) by " & IIf(dz >= 0, "+", "-") & F(Abs(dz), 2) & " ft?"
+        If MsgBox(msg, vbYesNo + vbQuestion, APP_TITLE) = vbYes Then
+            For Each k In ELEV_KEYS()
+                ks = CStr(k)
+                If mSpec.Exists(ks) Then
+                    If Not (VBA.Right$(ks, 9) = "_override" And GetNum(ks) <= 0) Then
+                        SetNum ks, GetNum(ks) + dz
+                    End If
+                End If
+            Next k
+            SetNum "z_eg", zc
+        End If
+    End If
+    Recompute
+    SetStatus "Ground TIN loaded from " & CStr(G_Elements) & " contour elements; basin graded to the contours.", "#3FB950"
+    Exit Sub
+LErr:
+    emsg = Err.Description
+    Resume LFail
+LFail:
+    On Error Resume Next
+    SetBusy False
+    PickFailed emsg
+    MsgBox emsg, vbExclamation, APP_TITLE
+End Sub
+
+Private Sub SetBusy(ByVal busy As Boolean)
+    On Error Resume Next
+    If busy Then Me.MousePointer = 11 Else Me.MousePointer = 0
+    DoEvents
+    Err.Clear
+End Sub
+
+' ==========================================================================
+'  Generate 3D basin (Python generate)
+' ==========================================================================
+Private Function NowGG(ByVal plus As Long) As Long
+    Dim ep As Double
+    ep = DateDiff("s", #1/1/1970#, Now) + plus
+    NowGG = CLng(ep - 2000000000# * Int(ep / 2000000000#))
+End Function
+
+Private Sub DoGenerate()
+    Dim dsn As clsBasinDesign, c As Variant, nFail As Long, lst As String, parts As Collection, unitS As String
+    Dim gg As Long, ids As Collection, cids As Collection, ca As Variant, nCt As Long, nOff As Long, nf As Long
+    Dim pt As Variant, extra As String, emsg As String, bid As String, offB As Boolean, i As Long
+    Dim x0 As Double, y0 As Double, rot As Double, th As Double, msg As String
+
+    Set dsn = mDesign
+    If dsn Is Nothing Then Exit Sub
+    For Each c In dsn.Checks
+        If CStr(c(0)) = ST_FAIL Then
+            nFail = nFail + 1
+            lst = lst & vbLf & " " & ChrW(&H2022) & " " & CStr(c(1))
+        End If
+    Next c
+    If nFail > 0 Then
+        msg = "The design has " & CStr(nFail) & " FAILED check(s):" & vbLf & vbLf & VBA.Mid$(lst, 2) & vbLf & vbLf & _
+              "Generate the 3D model anyway (concept only)?"
+        If MsgBox(msg, vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then Exit Sub
+    End If
+
+    On Error GoTo GErr
+    SetBusy True
+    Set parts = dsn.build_parts()
+    unitS = CStr(dsn.P.Item("units"))
+    If Not W_Init(unitS) Then Err.Raise vbObjectError + 515, , W_LastError
+    gg = NowGG(0)
+    bid = "SWM-" & CStr(gg)
+    mLastBasinId = bid
+    Set W_ItemData = Nothing
+    Set W_WaterData = Nothing
+    If CBool(dsn.P.Item("item_type")) Then
+        Set W_ItemData = dsn.item_data(bid)
+        Set W_WaterData = dsn.water_items()
+        If mAoiArea <> 0 Then
+            W_ItemData.Item("AOI_Area_sf") = RoundN(mAoiArea, 1)
+            W_ItemData.Item("AOI_Area_ac") = RoundN(mAoiArea / 43560#, 4)
+        End If
+    End If
+    x0 = CDbl(dsn.P.Item("x0"))
+    y0 = CDbl(dsn.P.Item("y0"))
+    rot = CDbl(dsn.P.Item("rotation"))
+    Set ids = W_Write(parts, x0, y0, rot, gg)
+    nCt = 0
+    If CBool(dsn.P.Item("contours")) Then
+        ca = dsn.contour_annotation()
+        th = CDbl(dsn.P.Item("ct_text_h"))
+        Set cids = W_WriteContours(ca(0), ca(1), x0, y0, rot, gg, th)
+        nCt = cids.Count
+        For i = 1 To cids.Count
+            ids.Add cids.Item(i)
+        Next i
+    End If
+    If CBool(dsn.P.Item("ct_exist")) And Not dsn.Tin Is Nothing Then
+        Set cids = W_WriteContours(dsn.existing_contours(), New Collection, x0, y0, rot, gg, _
+                                   CDbl(dsn.P.Item("ct_text_h")), "SWM-Contour-Existing")
+        nCt = nCt + cids.Count
+        For i = 1 To cids.Count
+            ids.Add cids.Item(i)
+        Next i
+    End If
+    mHistory.Add ids
+    nOff = 0
+    If CBool(dsn.P.Item("levels_off")) Then
+        offB = False
+        On Error Resume Next
+        nOff = W_SetLevelsDisplay(LEVELS_OFF(), offB)
+        If Err.Number <> 0 Then nOff = -1
+        Err.Clear
+        On Error GoTo GErr
+        If nOff > 0 Then SyncLevelChecks False
+    End If
+    nf = 0
+    For Each pt In parts
+        nf = nf + pt.Faces.Count
+    Next pt
+    extra = ""
+    If nCt > 0 Then extra = extra & "; " & CStr(nCt) & " contour lines/labels"
+    If nOff > 0 Then
+        extra = extra & "; " & CStr(nOff) & " levels turned off"
+    ElseIf nOff < 0 Then
+        extra = extra & "; could not turn levels off"
+    End If
+    If CBool(dsn.P.Item("item_type")) Then
+        extra = extra & "; item types on " & CStr(W_ItemOk) & " elements (contours, trench, water surfaces)"
+    End If
+    SetStatus "Created " & CStr(ids.Count) & " elements (" & CStr(nf) & " faces) on HYD_SWM_* levels (ByLevel), graphic group " & _
+              CStr(gg) & extra & ".", IIf(W_ItemErrors = 0, "#3FB950", "#D29922")
+    SetBusy False
+    On Error Resume Next
+    ShowMessage "VDOT SWM basin created: " & CStr(ids.Count) & " elements", "", msdMessageCenterPriorityInfo, False
+    CadInputQueue.SendKeyin "FIT VIEW EXTENDED"
+    Err.Clear
+    Exit Sub
+GErr:
+    emsg = Err.Description
+    Resume GFail
+GFail:
+    On Error Resume Next
+    SetBusy False
+    SetStatus "Generation failed: " & emsg, "#F85149"
+    ShowMessage "SWM basin generation failed", emsg, msdMessageCenterPriorityError, False
+    Err.Clear
+End Sub
+
+' ==========================================================================
+'  Calculation table (Python place_table / _write_table)
+' ==========================================================================
+Private Sub PlaceTable()
+    Dim unitS As String, emsg As String
+    If mDesign Is Nothing Then Exit Sub
+    Set mTblDesign = mDesign
+    unitS = CStr(mDesign.P.Item("units"))
+    On Error GoTo PErr
+    If Not W_Init(unitS) Then Err.Raise vbObjectError + 516, , W_LastError
+    mPickMode = "table"
+    StartPickPoint "Calc table: enter upper-left corner (reset to cancel)"
+    On Error GoTo 0
+    SetStatus "Pick the upper-left corner of the calculation table in a view (reset to cancel)" & ChrW(&H2026), "#39C5CF"
+    Exit Sub
+PErr:
+    emsg = Err.Description
+    Resume PFail
+PFail:
+    mPickMode = ""
+    SetStatus "Could not start the placement tool: " & emsg, "#F85149"
+End Sub
+
+Private Sub WriteTable(ByVal picked As Boolean, ByVal px As Double, ByVal py As Double)
+    Dim dsn As clsBasinDesign, unitS As String, z0 As Double, lay As Variant, prims As Collection
+    Dim wd As Double, hd As Double, h As Double, gg As Long, ids As Collection, emsg As String
+    Set dsn = mTblDesign
+    Set mTblDesign = Nothing
+    If Not picked Then
+        SetStatus "Calculation table placement cancelled.", "#8B949E"
+        Exit Sub
+    End If
+    If dsn Is Nothing Then Set dsn = mDesign
+    If dsn Is Nothing Then Exit Sub
+    On Error GoTo TErr
+    SetBusy True
+    unitS = CStr(dsn.P.Item("units"))
+    If Not W_Init(unitS) Then Err.Raise vbObjectError + 517, , W_LastError
+    ' A 3D data point lands on the view's active depth; place the table at the top-of-embankment elevation instead.
+    z0 = dsn.z_top
+    lay = calc_table_layout(dsn, mLastBasinId)
+    Set prims = lay(0)
+    wd = CDbl(lay(1))
+    hd = CDbl(lay(2))
+    h = Mx(CDbl(dsn.P.Item("tbl_text_h")), 0.01)
+    gg = NowGG(1)
+    Set ids = W_WriteTable(prims, px, py, z0, h, gg)
+    mHistory.Add ids
+    SetBusy False
+    SetStatus "Calculation table placed: " & CStr(ids.Count) & " elements, " & F(wd * h, 0) & " x " & F(hd * h, 0) & _
+              " ft on level " & TBL_LEVEL & " (graphic group " & CStr(gg) & ").", "#3FB950"
+    On Error Resume Next
+    ShowMessage "SWM calculation table placed (" & CStr(ids.Count) & " elements)", "", msdMessageCenterPriorityInfo, False
+    CadInputQueue.SendKeyin "UPDATE VIEW EXTENDED"
+    Err.Clear
+    Exit Sub
+TErr:
+    emsg = Err.Description
+    Resume TFail
+TFail:
+    On Error Resume Next
+    SetBusy False
+    SetStatus "Table placement failed: " & emsg, "#F85149"
+End Sub
+
+' ==========================================================================
+'  Remove last placement (Python remove_last)
+' ==========================================================================
+Private Sub RemoveLast()
+    Dim ids As Collection, n As Long, unitS As String, emsg As String
+    If mHistory.Count = 0 Then
+        SetStatus "Nothing to remove.", mStatusHex
+        Exit Sub
+    End If
+    Set ids = mHistory.Item(mHistory.Count)
+    mHistory.Remove mHistory.Count
+    On Error GoTo RErr
+    unitS = CStr(GetValues().Item("units"))
+    If Not W_Init(unitS) Then Err.Raise vbObjectError + 518, , W_LastError
+    n = W_Delete(ids)
+    SetStatus "Removed " & CStr(n) & " elements of the last placement.", mStatusHex
+    Exit Sub
+RErr:
+    emsg = Err.Description
+    Resume RFail
+RFail:
+    SetStatus "Remove failed: " & emsg, "#F85149"
+End Sub
+
+' ==========================================================================
+'  HTML design report (Python export_report)
+' ==========================================================================
+Private Function PyStr(v As Variant) As String
+    Dim s As String
+    Select Case VarType(v)
+        Case vbBoolean
+            If v Then PyStr = "True" Else PyStr = "False"
+        Case vbDouble, vbSingle, vbCurrency, vbDecimal
+            If CDbl(v) = Int(CDbl(v)) And Abs(CDbl(v)) < 1E+15 Then
+                PyStr = Format$(CDbl(v), "0") & ".0"
+                If CDbl(v) = 0 Then PyStr = "0.0"
+            Else
+                s = Trim$(Str$(CDbl(v)))
+                If VBA.Left$(s, 1) = "." Then s = "0" & s
+                If VBA.Left$(s, 2) = "-." Then s = "-0" & VBA.Mid$(s, 2)
+                PyStr = s
+            End If
+        Case vbNull, vbEmpty
+            PyStr = "None"
+        Case Else
+            PyStr = CStr(v)
+    End Select
+End Function
+
+Private Function SaveFileDlg(ByVal title As String, ByVal defName As String, ByVal filt As String) As String
+    Dim ofn As OPENFILENAMEW, buf As String, flt As String, n As Long, ttl As String, dext As String
+    buf = defName & String$(1024 - Len(defName), vbNullChar)
+    flt = Replace(filt, "|", vbNullChar) & vbNullChar & vbNullChar
+    ofn.lStructSize = LenB(ofn)
+    ofn.hwndOwner = mHwnd
+    ofn.lpstrFilter = StrPtr(flt)
+    ofn.nFilterIndex = 1
+    ofn.lpstrFile = StrPtr(buf)
+    ofn.nMaxFile = 1024
+    ttl = title
+    dext = "html"
+    ofn.lpstrTitle = StrPtr(ttl)
+    ofn.lpstrDefExt = StrPtr(dext)
+    ofn.Flags = &H2 Or &H4 Or &H8 Or &H800
+    If GetSaveFileNameW(ofn) = 0 Then Exit Function
+    n = InStr(1, buf, vbNullChar)
+    If n > 0 Then buf = VBA.Left$(buf, n - 1)
+    SaveFileDlg = buf
+End Function
+
+Private Sub WriteUtf8(ByVal path As String, ByVal txt As String)
+    Dim st As Object, bin As Object
+    Set st = CreateObject("ADODB.Stream")
+    st.Type = 2
+    st.Charset = "utf-8"
+    st.Open
+    st.WriteText txt
+    st.Position = 3                       ' skip the BOM
+    Set bin = CreateObject("ADODB.Stream")
+    bin.Type = 1
+    bin.Open
+    st.CopyTo bin
+    bin.SaveToFile path, 2
+    bin.Close
+    st.Close
+End Sub
+
+Private Sub ExportReport()
+    Dim dsn As clsBasinDesign, fn As String, h As String, c As Variant, rw As Variant, ks() As String
+    Dim k As Variant, n As Long, i As Long, j As Long, tmp As String, emsg As String, ss As Object
+    Set dsn = mDesign
+    If dsn Is Nothing Then Exit Sub
+    fn = SaveFileDlg("Save design report", "SWM_Basin_Report.html", "HTML (*.html)|*.html")
+    If Len(fn) = 0 Then Exit Sub
+    h = "<html><head><meta charset='utf-8'><title>" & APP_TITLE & "</title>" & _
+        "<style>body{font-family:Segoe UI,Arial;margin:24px;color:#1F2328}table{border-collapse:collapse;margin-bottom:18px}" & _
+        "td,th{border:1px solid #D0D7DE;padding:4px 8px;text-align:left}th{background:#F6F8FA}" & _
+        ".PASS{color:#1A7F37;font-weight:700}.WARN{color:#9A6700;font-weight:700}.FAIL{color:#CF222E;font-weight:700}.INFO{color:#0969DA;font-weight:700}</style></head><body>"
+    h = h & "<h1>" & APP_TITLE & "</h1><p>" & REF_MANUAL & " &middot; generated " & Format$(Now, "yyyy-mm-dd hh:nn") & _
+        "<br>Created by " & APP_AUTHOR & " &middot; build " & BUILD_DATE & "</p>"
+    h = h & "<h2>Compliance</h2><table><tr><th>Status</th><th>Criterion</th><th>Result</th><th>Reference</th></tr>"
+    For Each c In dsn.Checks
+        h = h & "<tr><td class='" & CStr(c(0)) & "'>" & CStr(c(0)) & "</td><td>" & CStr(c(1)) & "</td><td>" & CStr(c(2)) & _
+            "</td><td>" & CStr(c(3)) & "</td></tr>"
+    Next c
+    h = h & "</table><h2>Summary</h2><table>"
+    For Each rw In dsn.summary_rows()
+        h = h & "<tr><th>" & CStr(rw(0)) & "</th><td>" & CStr(rw(1)) & "</td></tr>"
+    Next rw
+    h = h & "</table><h2>Inputs</h2><table>"
+    n = dsn.P.Count
+    If n > 0 Then
+        ReDim ks(0 To n - 1)
+        i = 0
+        For Each k In dsn.P.Keys
+            ks(i) = CStr(k)
+            i = i + 1
+        Next k
+        For i = 1 To n - 1
+            tmp = ks(i)
+            j = i - 1
+            Do While j >= 0
+                If StrComp(ks(j), tmp, vbBinaryCompare) <= 0 Then Exit Do
+                ks(j + 1) = ks(j)
+                j = j - 1
+            Loop
+            ks(j + 1) = tmp
+        Next i
+        For i = 0 To n - 1
+            h = h & "<tr><th>" & ks(i) & "</th><td>" & PyStr(dsn.P.Item(ks(i))) & "</td></tr>"
+        Next i
+    End If
+    h = h & "</table><h2>Stage-storage</h2><table><tr><th>Elev. (ft)</th><th>Area (sf)</th><th>Storage (cf)</th></tr>"
+    If dsn.R.Exists("stage_storage") Then
+        Set ss = dsn.R.Item("stage_storage")
+        For Each rw In ss
+            h = h & "<tr><td>" & F(CDbl(rw(0)), 2) & "</td><td>" & F(CDbl(rw(1)), 0) & "</td><td>" & F(CDbl(rw(2)), 0) & "</td></tr>"
+        Next rw
+    End If
+    h = h & "</table><p><i>Concept-level design aid. Final design requires routing, geotechnical analyses and agency review.</i></p></body></html>"
+    On Error GoTo XErr
+    WriteUtf8 fn, h
+    On Error GoTo 0
+    SetStatus "Report saved: " & fn, mStatusHex
+    On Error Resume Next
+    ShellExecuteW 0, StrPtr("open"), StrPtr(fn), 0, 0, 1
+    Err.Clear
+    Exit Sub
+XErr:
+    emsg = Err.Description
+    Resume XFail
+XFail:
+    SetStatus "Report could not be saved: " & emsg, "#F85149"
+End Sub

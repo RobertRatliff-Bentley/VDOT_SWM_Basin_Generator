@@ -1,0 +1,4858 @@
+# -*- coding: utf-8 -*-
+"""
+VDOT Permanent Stormwater Management (SWM) Basin Generator for MicroStation
+===========================================================================
+
+Creates a 3D model of a permanent SWM basin (dry extended-detention or wet pond)
+in the active MicroStation 3D model. It also checks the design against VDOT
+Drainage Manual Chapter 11 (July 2026 edition), the companion VDOT Road & Bridge
+Standards, and the design criteria supplied by the user.
+
+Run it from MicroStation (CONNECT / 2023+ / 2024 with PowerPlatformPython):
+    Utilities > Python Manager > Load > VDOT_SWM_Basin_Generator.py > Run
+or from the key-in field:
+    python load "C:\\path\\VDOT_SWM_Basin_Generator.py"
+
+Outside MicroStation the script opens in "preview only" mode, so the
+geometry, checks and report can still be reviewed.
+
+All inputs are in feet, cfs and inches as labelled. Elevations are absolute.
+
+Existing ground from contours (Site tab):
+    1. Draw (or select) a closed shape around the basin site - the area of interest.
+    2. Set "Contour level contains" (default CONT) and click "Pick AOI Shape & Read
+       Contours", then identify the shape (or pre-select it).
+    3. Contour linework (lines, line strings, arcs, curves, complex chains) at true
+       elevation on matching levels in the active model and displayed references,
+       within the AOI plus buffer, is triangulated into a TIN. The basin floor,
+       slopes, daylight / catch line, embankment, volumes and checks then follow
+       that ground. Optionally the basin is centred in the shape, aligned to its
+       long axis with the outlet downhill, and the design elevations are shifted
+       to the ground.
+    Terrain models in the active model / references (Scalable Mesh, civil terrain)
+    are also read: their displayed contours (or facets) are used regardless of
+    level, so contour display must be on in the view's display style. By
+    default the basin is built on the contours exactly as displayed. "Terrain
+    model Z = Auto-correct" instead rescales a Scalable Mesh whose Z was stored
+    in feet inside a metre-based mesh (shown 3.28x too high) to true elevation.
+    Cells are not searched.
+
+Generated 3D elements (VDOT SWM level matrix, Hydraulics filter; all ByLevel color /
+style / weight, levels taken from the attached dgnlib or created if missing):
+    HYD_SWM_CONTOUR_PROP     proposed grade surface (floor, bench, slopes, crest, catch
+                             slopes) + proposed contours
+    HYD_SWM_CONTOUR_EXIST    existing-ground contours inside the basin footprint
+    HYD_SWM_RISER            Std. SWM-1 riser, orifices, trash rack
+    HYD_SWM_PIPE             RCP barrel, Std. SWM-DR cradle, anti-seep collars / diaphragm
+    HYD_SWM_EMBANKMENT       embankment fill solid, cutoff trench, forebay berm
+    HYD_SWM_SPILLWAY         emergency spillway lining, riprap aprons
+    HYD_SWM_TEXT             contour elevation labels + calculation table
+    HYD_SWM_WATER_*          POOL / WQ / DESIGN / Q100 water surfaces (WQ, DESIGN, Q100 off)
+
+Item types (library "VDOT SWM Basin"): contour lines carry only their elevation; the
+WQ / design / 100-yr water surfaces and the cutoff trench carry their own values.
+
+Key criteria implemented (VDOT Drainage Manual Chapter 11 unless noted):
+    * Freeboard: top of embankment >= 100-yr WSEL + 1.0 ft with an emergency
+      spillway (Sec. 11.6 example Step 8); +2.0 ft when there is no emergency
+      spillway (user criterion / VA SWM Handbook; editable).
+    * Emergency (auxiliary) spillway crest >= design-storm storage WSEL + 1.0 ft,
+      broad-crested weir Q = 2.6 L h^1.5, sized for the full Q100 with the
+      principal spillway assumed blocked (allowed by the manual). The spillway
+      must be in natural ground or have a non-erodible lining.
+    * No emergency spillway: the principal spillway must pass Q100 with 50% clogging
+      (Sec. 11.7.6.3).
+    * Embankment: top width >= 10 ft, side slopes 3H:1V or flatter (Sec. 11.6.4).
+      2H:1V is accepted only with documented geotechnical approval (user criterion).
+    * Soils ML/CL (A-4 or finer); 4 ft minimum undercut/cutoff; seepage and slope
+      stability analysis (FS >= 1.5); dam > 15 ft or permanent pool requires
+      seepage control / zoned embankment (Sec. 11.6.4).
+    * Basin grading: L:W >= 2:1 (3:1 desirable), wedge shape, bottom slope
+      0.5% - 2%, side slopes <= 3:1 (4:1 where safety is a concern), depth to
+      primary outflow <= 3 ft, otherwise fencing / safety bench (Sec. 11.6.5, 11.3.8).
+    * Outlet works: Std. SWM-1 riser, RCP barrel with rubber-gasket joints
+      (AASHTO PP-63, Approved List No. 14), full-length concrete cradle
+      Std. SWM-DR, anti-seep collars / seepage control (Sec. 11.6.4, 11.7.6.3).
+    * WQ volume drawdown >= 30 hr and a sediment forebay of ~10% of the
+      detention volume (Table 11-7, Sec. 11.6.6).
+
+This script is a concept / layout tool. Final design still requires reservoir
+routing, seepage and slope stability analyses, structural design, and review
+by the VDOT / DEQ approving authority.
+"""
+
+import math
+import sys
+import time
+import datetime
+import re
+
+# --------------------------------------------------------------------------
+# MicroStation Python (MSPy) imports - optional so the tool can be previewed
+# --------------------------------------------------------------------------
+HAVE_MSTN = False
+try:
+    from MSPyBentley import *            # noqa: F401,F403
+    from MSPyBentleyGeom import *        # noqa: F401,F403
+    from MSPyECObjects import *          # noqa: F401,F403
+    from MSPyDgnPlatform import *        # noqa: F401,F403
+    from MSPyDgnView import *            # noqa: F401,F403
+    from MSPyMstnPlatform import *       # noqa: F401,F403
+    HAVE_MSTN = True
+except ImportError:
+    HAVE_MSTN = False
+
+from PyQt5.QtCore import Qt, QTimer, QPointF, QRectF, QSettings
+from PyQt5.QtGui import QPixmap, QIcon, QColor, QPainter, QPen, QBrush, QPolygonF, QFont, QPainterPath
+from PyQt5.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
+    QDoubleSpinBox, QSpinBox, QComboBox, QCheckBox, QPushButton, QTabWidget,
+    QTextBrowser, QFrame, QScrollArea, QSplitter, QFileDialog, QMessageBox,
+    QSizePolicy, QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView, QLineEdit, QSizeGrip,
+)
+
+APP_TITLE = "VDOT Permanent SWM Basin Generator"
+APP_AUTHOR = "Robert Ratliff"
+BUILD_DATE = "2026-12-14"
+
+# Title logo: official VDOT logo (same image as the other VDOT MicroStation tools), PNG 341x91,
+# wrapped in an SVG on a white rounded card so it reads in both light and dark mode.
+# A VDOT_logo.svg or VDOT_logo.png beside this script overrides the embedded copy.
+LOGO_FILES = ("VDOT_logo.svg", "VDOT_logo.png")
+VDOT_LOGO_PNG_B64 = (
+    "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"
+    "EyCQLT5pPQAAAABJRU5ErkJggg=="
+)
+
+# VDOT "V" icon (PNG 64x64) for the window title bar
+VDOT_ICON_PNG_B64 = (
+    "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"
+)
+
+LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+    'width="365" height="115" viewBox="0 0 365 115">'
+    '<rect x="0.5" y="0.5" width="364" height="114" rx="14" fill="#FFFFFF" stroke="#D0D7DE"/>'
+    '<image x="12" y="12" width="341" height="91" xlink:href="data:image/png;base64,%s"/>'
+    '</svg>') % "".join(VDOT_LOGO_PNG_B64)
+REF_MANUAL = "VDOT Drainage Manual Ch. 11 (Jul 2026)"
+G = 32.2
+EPS = 1e-9
+
+PASS, WARN, FAIL, INFO = "PASS", "WARN", "FAIL", "INFO"
+
+
+# ==========================================================================
+#  2D / 3D geometry helpers (pure Python, units = feet, local basin frame)
+#  Local frame: +X = basin long axis toward the outlet / dam, +Y = left of flow,
+#  Z = absolute elevation. Origin = centre of the basin floor footprint.
+# ==========================================================================
+def v_add(a, b):
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def v_sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def v_mul(a, s):
+    return (a[0] * s, a[1] * s, a[2] * s)
+
+
+def v_dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def v_cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def v_len(a):
+    return math.sqrt(v_dot(a, a))
+
+
+def v_unit(a):
+    n = v_len(a)
+    return (a[0] / n, a[1] / n, a[2] / n) if n > EPS else (0.0, 0.0, 0.0)
+
+
+def lerp3(a, b, t):
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+
+
+def poly_area_xy(poly):
+    a = 0.0
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i][0], poly[i][1]
+        x2, y2 = poly[(i + 1) % n][0], poly[(i + 1) % n][1]
+        a += x1 * y2 - x2 * y1
+    return abs(a) * 0.5
+
+
+def line_intersect_2d(p1, d1, p2, d2):
+    """Intersect lines p1 + t d1 and p2 + s d2 (2D). Returns (x, y) or None."""
+    den = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(den) < 1e-12:
+        return None
+    t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / den
+    return (p1[0] + t * d1[0], p1[1] + t * d1[1])
+
+
+def offset_ring(poly, dist_fn, z_fn):
+    """Offset a convex CCW polygon. Edge i (p_i -> p_i+1) moves outward by
+    dist_fn(i) = (d_at_start, d_at_end); new vertices are intersections of
+    adjacent offset lines. z_fn(x, y, i) gives the elevation of new vertex i."""
+    n = len(poly)
+    lines = []
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(dx, dy)
+        ux, uy = dx / ln, dy / ln
+        nx, ny = uy, -ux
+        da, db = dist_fn(i)
+        pa = (a[0] + nx * da, a[1] + ny * da)
+        pb = (b[0] + nx * db, b[1] + ny * db)
+        lines.append((pa, (pb[0] - pa[0], pb[1] - pa[1])))
+    out = []
+    for i in range(n):
+        lp = lines[(i - 1) % n]
+        lc = lines[i]
+        p = line_intersect_2d(lp[0], lp[1], lc[0], lc[1])
+        if p is None:
+            p = lc[0]
+        out.append((p[0], p[1], z_fn(p[0], p[1], i)))
+    return out
+
+
+def fillet_poly(poly, r, nseg, z_fn):
+    """Round every corner of a convex CCW polygon with a tangent arc of radius r
+    (clamped so the straight edges keep >= 2% of their length).
+    Returns (points, edge_start, r_used). edge_start[e] is the index of the vertex
+    that starts the straight part of original edge e (p_e -> p_e+1)."""
+    n = len(poly)
+    if r <= 1e-6 or nseg < 1:
+        return [tuple(q) for q in poly], list(range(n)), 0.0
+    geo = []
+    r_max = float("inf")
+    for i in range(n):
+        P, A, B = poly[i], poly[(i - 1) % n], poly[(i + 1) % n]
+        u1 = v_unit((P[0] - A[0], P[1] - A[1], 0.0))
+        u2 = v_unit((B[0] - P[0], B[1] - P[1], 0.0))
+        turn = math.atan2(u1[0] * u2[1] - u1[1] * u2[0], u1[0] * u2[0] + u1[1] * u2[1])
+        k = math.tan(max(turn, 1e-6) / 2.0)          # tangent length = r * k
+        geo.append((P, u1, u2, turn, k))
+    for i in range(n):
+        ln = math.hypot(poly[(i + 1) % n][0] - poly[i][0], poly[(i + 1) % n][1] - poly[i][1])
+        r_max = min(r_max, 0.98 * ln / (geo[i][4] + geo[(i + 1) % n][4]))
+    r = min(r, r_max)
+    out, edge_start = [], []
+    for i in range(n):
+        P, u1, u2, turn, k = geo[i]
+        t = r * k
+        T1 = (P[0] - u1[0] * t, P[1] - u1[1] * t)
+        C = (T1[0] - u1[1] * r, T1[1] + u1[0] * r)      # inward (left) normal of incoming edge
+        a0 = math.atan2(T1[1] - C[1], T1[0] - C[0])
+        for s in range(nseg + 1):
+            a = a0 + turn * s / float(nseg)
+            x, y = C[0] + r * math.cos(a), C[1] + r * math.sin(a)
+            out.append((x, y, z_fn(x, y)))
+        edge_start.append(len(out) - 1)
+    return out, edge_start, r
+
+
+def clip_halfplane_x(poly, xmin):
+    """Sutherland-Hodgman clip of a polygon to x >= xmin."""
+    if not poly:
+        return []
+    out = []
+    n = len(poly)
+    for i in range(n):
+        cur, nxt = poly[i], poly[(i + 1) % n]
+        cin, nin = cur[0] >= xmin, nxt[0] >= xmin
+        if cin:
+            out.append(cur)
+        if cin != nin:
+            t = (xmin - cur[0]) / (nxt[0] - cur[0])
+            out.append(lerp3(cur, nxt, t))
+    return out
+
+
+def bisect(f, lo, hi, it=60):
+    flo = f(lo)
+    for _ in range(it):
+        mid = 0.5 * (lo + hi)
+        fm = f(mid)
+        if (fm > 0) == (flo > 0):
+            lo, flo = mid, fm
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+# ==========================================================================
+#  Mesh part container
+# ==========================================================================
+class MeshPart(object):
+    def __init__(self, name, level, rgb, transparency=0.0, weight=0):
+        self.name = name
+        self.level = level
+        self.rgb = rgb
+        self.transparency = transparency
+        self.weight = weight
+        self.elev = None
+        self.faces = []
+
+    def add(self, pts):
+        pts = [p for i, p in enumerate(pts) if i == 0 or v_len(v_sub(p, pts[i - 1])) > 1e-6]
+        if len(pts) > 2 and v_len(v_sub(pts[0], pts[-1])) < 1e-6:
+            pts = pts[:-1]
+        if len(pts) < 3:
+            return
+        # Drop degenerate (zero-area) faces
+        nrm = (0.0, 0.0, 0.0)
+        for i in range(1, len(pts) - 1):
+            nrm = v_add(nrm, v_cross(v_sub(pts[i], pts[0]), v_sub(pts[i + 1], pts[0])))
+        if v_len(nrm) < 1e-6:
+            return
+        self.faces.append(pts)
+
+    def add_box(self, xmin, xmax, ymin, ymax, zmin, zmax):
+        c = [(xmin, ymin, zmin), (xmax, ymin, zmin), (xmax, ymax, zmin), (xmin, ymax, zmin),
+             (xmin, ymin, zmax), (xmax, ymin, zmax), (xmax, ymax, zmax), (xmin, ymax, zmax)]
+        for f in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)):
+            self.add([c[k] for k in f])
+
+    def add_plan_prism(self, plan, zbot, ztop):
+        n = len(plan)
+        self.add([(p[0], p[1], ztop) for p in plan])
+        self.add([(p[0], p[1], zbot) for p in reversed(plan)])
+        for i in range(n):
+            a, b = plan[i], plan[(i + 1) % n]
+            self.add([(a[0], a[1], zbot), (b[0], b[1], zbot), (b[0], b[1], ztop), (a[0], a[1], ztop)])
+
+
+def frame_point(origin, u, v, w, a, b, c):
+    """origin + a*u + b*v + c*w"""
+    return (origin[0] + a * u[0] + b * v[0] + c * w[0],
+            origin[1] + a * u[1] + b * v[1] + c * w[1],
+            origin[2] + a * u[2] + b * v[2] + c * w[2])
+
+
+def pipe_frame(p0, p1):
+    """Orthonormal frame for a pipe axis: w = axis, u = horizontal lateral, v = 'up'."""
+    w = v_unit(v_sub(p1, p0))
+    u = v_unit(v_cross((0.0, 0.0, 1.0), w))
+    if v_len(u) < 0.5:
+        u = (0.0, 1.0, 0.0)
+    v = v_unit(v_cross(w, u))
+    return u, v, w
+
+
+def add_extruded_profile(part, loop, cap_quads, origin, u, v, w, length):
+    """Extrude a closed 2D profile loop [(a,b),...] along w by 'length'. cap_quads is a
+    list of convex 2D polygons tiling the (possibly concave) profile for the end caps."""
+    n = len(loop)
+    for i in range(n):
+        a, b = loop[i], loop[(i + 1) % n]
+        part.add([frame_point(origin, u, v, w, a[0], a[1], 0.0),
+                  frame_point(origin, u, v, w, b[0], b[1], 0.0),
+                  frame_point(origin, u, v, w, b[0], b[1], length),
+                  frame_point(origin, u, v, w, a[0], a[1], length)])
+    for q in cap_quads:
+        part.add([frame_point(origin, u, v, w, a, b, 0.0) for (a, b) in reversed(q)])
+        part.add([frame_point(origin, u, v, w, a, b, length) for (a, b) in q])
+
+
+def add_annular_tube(part, origin, u, v, w, length, r_in, outer_fn, nseg=24):
+    """Hollow prism: circular hole r_in, outer boundary outer_fn(theta) -> radius."""
+    angs = [2.0 * math.pi * k / nseg for k in range(nseg)]
+    inner = [(r_in * math.cos(t), r_in * math.sin(t)) for t in angs]
+    outer = [(outer_fn(t) * math.cos(t), outer_fn(t) * math.sin(t)) for t in angs]
+    for k in range(nseg):
+        k2 = (k + 1) % nseg
+        for (ring, rev) in ((outer, False), (inner, True)):
+            a, b = ring[k], ring[k2]
+            q = [frame_point(origin, u, v, w, a[0], a[1], 0.0), frame_point(origin, u, v, w, b[0], b[1], 0.0),
+                 frame_point(origin, u, v, w, b[0], b[1], length), frame_point(origin, u, v, w, a[0], a[1], length)]
+            part.add(list(reversed(q)) if rev else q)
+        for (c, rev) in ((0.0, True), (length, False)):
+            q = [frame_point(origin, u, v, w, outer[k][0], outer[k][1], c),
+                 frame_point(origin, u, v, w, outer[k2][0], outer[k2][1], c),
+                 frame_point(origin, u, v, w, inner[k2][0], inner[k2][1], c),
+                 frame_point(origin, u, v, w, inner[k][0], inner[k][1], c)]
+            part.add(list(reversed(q)) if rev else q)
+
+
+def add_cylinder(part, p0, p1, r, nseg=12):
+    u, v, w = pipe_frame(p0, p1)
+    length = v_len(v_sub(p1, p0))
+    ring = [(r * math.cos(2 * math.pi * k / nseg), r * math.sin(2 * math.pi * k / nseg)) for k in range(nseg)]
+    add_extruded_profile(part, ring, [ring], p0, u, v, w, length)
+
+
+# ==========================================================================
+#  Existing-ground TIN built from contours (design-file feet, world XY)
+# ==========================================================================
+def poly_area_centroid(poly):
+    a = cx = cy = 0.0
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i][0], poly[i][1]
+        x2, y2 = poly[(i + 1) % n][0], poly[(i + 1) % n][1]
+        c = x1 * y2 - x2 * y1
+        a += c
+        cx += (x1 + x2) * c
+        cy += (y1 + y2) * c
+    if abs(a) < EPS:
+        return 0.0, (sum(q[0] for q in poly) / n, sum(q[1] for q in poly) / n)
+    return a / 2.0, (cx / (3.0 * a), cy / (3.0 * a))
+
+
+def point_in_poly(x, y, poly):
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i][0], poly[i][1]
+        xj, yj = poly[j][0], poly[j][1]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi + 1e-300) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def dist_to_poly_edges(x, y, poly):
+    best = 1e300
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[i][0], poly[i][1]
+        bx, by = poly[(i + 1) % n][0], poly[(i + 1) % n][1]
+        dx, dy = bx - ax, by - ay
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 < EPS else max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2))
+        ex, ey = ax + t * dx - x, ay + t * dy - y
+        best = min(best, ex * ex + ey * ey)
+    return math.sqrt(best)
+
+
+def resample_polyline(pts, spacing):
+    """Densify / thin a 3D polyline to roughly `spacing` ft between vertices."""
+    if len(pts) < 2:
+        return list(pts)
+    out = [pts[0]]
+    carry = 0.0
+    for a, b in zip(pts[:-1], pts[1:]):
+        seg = math.hypot(b[0] - a[0], b[1] - a[1])
+        if seg < EPS:
+            continue
+        d = spacing - carry
+        while d < seg:
+            t = d / seg
+            out.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])))
+            d += spacing
+        carry = seg - (d - spacing)
+    if out[-1] != pts[-1]:
+        out.append(pts[-1])
+    return out
+
+
+def min_area_rect_axis(poly):
+    """Direction (deg CCW from +X) and length/width of the minimum-area bounding rectangle."""
+    best = None
+    n = len(poly)
+    for i in range(n):
+        dx = poly[(i + 1) % n][0] - poly[i][0]
+        dy = poly[(i + 1) % n][1] - poly[i][1]
+        if math.hypot(dx, dy) < EPS:
+            continue
+        a = math.atan2(dy, dx)
+        c, s = math.cos(a), math.sin(a)
+        us = [q[0] * c + q[1] * s for q in poly]
+        vs = [-q[0] * s + q[1] * c for q in poly]
+        du, dv = max(us) - min(us), max(vs) - min(vs)
+        if best is None or du * dv < best[0]:
+            best = (du * dv, a, du, dv)
+    if best is None:
+        return 0.0, 0.0, 0.0
+    _, a, du, dv = best
+    if dv > du:
+        a, du, dv = a + math.pi / 2, dv, du
+    return math.degrees(a), du, dv
+
+
+class GroundTIN(object):
+    """Triangulated existing ground from contour vertices.
+
+    Points are design-file feet (X, Y, Z). Triangulation uses matplotlib's
+    Delaunay (shipped with MicroStation Python). Elevations outside the TIN
+    hull fall back to a least-squares plane through all points.
+    """
+
+    def __init__(self, contours, aoi=None, source=""):
+        self.contours = [c for c in contours if len(c) >= 2]
+        self.aoi = aoi
+        self.source = source
+        pts = {}
+        for c in self.contours:
+            for q in c:
+                pts[(round(q[0], 2), round(q[1], 2))] = q[2]
+        if len(pts) < 3:
+            raise ValueError("Need at least 3 distinct contour points to build a ground TIN.")
+        self.xs = [k[0] for k in pts]
+        self.ys = [k[1] for k in pts]
+        self.zs = [pts[k] for k in pts]
+        self.n_pts = len(self.xs)
+        self.zmin, self.zmax = min(self.zs), max(self.zs)
+        self._fit_plane()
+        self._triangulate()
+        self._build_grid()
+        self._cache = {}
+
+    def _fit_plane(self):
+        n = float(self.n_pts)
+        mx, my, mz = sum(self.xs) / n, sum(self.ys) / n, sum(self.zs) / n
+        sxx = sxy = syy = sxz = syz = 0.0
+        for x, y, z in zip(self.xs, self.ys, self.zs):
+            dx, dy, dz = x - mx, y - my, z - mz
+            sxx += dx * dx
+            sxy += dx * dy
+            syy += dy * dy
+            sxz += dx * dz
+            syz += dy * dz
+        det = sxx * syy - sxy * sxy
+        if abs(det) < EPS:
+            a = b = 0.0
+        else:
+            a = (sxz * syy - syz * sxy) / det
+            b = (syz * sxx - sxz * sxy) / det
+        self.plane = (a, b, mz - a * mx - b * my)
+
+    def plane_z(self, x, y):
+        a, b, c = self.plane
+        return a * x + b * y + c
+
+    def _triangulate(self):
+        try:
+            import matplotlib.tri as mtri
+        except Exception:
+            raise RuntimeError("matplotlib is required for contour triangulation (ships with MicroStation Python).")
+        x0, y0 = self.xs[0], self.ys[0]  # local shift keeps qhull well-conditioned at state-plane coordinates
+        tri = mtri.Triangulation([x - x0 for x in self.xs], [y - y0 for y in self.ys])
+        self.tris = []
+        for t in tri.triangles:
+            i, j, k = int(t[0]), int(t[1]), int(t[2])
+            xa, ya, za = self.xs[i], self.ys[i], self.zs[i]
+            xb, yb, zb = self.xs[j], self.ys[j], self.zs[j]
+            xc, yc, zc = self.xs[k], self.ys[k], self.zs[k]
+            det = (xb - xa) * (yc - ya) - (xc - xa) * (yb - ya)
+            if abs(det) < 1e-8:
+                continue
+            # z = A x + B y + C over the triangle
+            A = ((zb - za) * (yc - ya) - (zc - za) * (yb - ya)) / det
+            B = ((xb - xa) * (zc - za) - (xc - xa) * (zb - za)) / det
+            C = za - A * xa - B * ya
+            self.tris.append((xa, ya, xb, yb, xc, yc, det, A, B, C))
+
+    def _build_grid(self):
+        self.gx0, self.gy0 = min(self.xs), min(self.ys)
+        w = max(max(self.xs) - self.gx0, 1.0)
+        h = max(max(self.ys) - self.gy0, 1.0)
+        self.cell = max(math.sqrt(w * h / max(len(self.tris), 1)) * 2.0, 1.0)
+        self.grid = {}
+        for ti, t in enumerate(self.tris):
+            xa, ya, xb, yb, xc, yc = t[:6]
+            i0 = int((min(xa, xb, xc) - self.gx0) // self.cell)
+            i1 = int((max(xa, xb, xc) - self.gx0) // self.cell)
+            j0 = int((min(ya, yb, yc) - self.gy0) // self.cell)
+            j1 = int((max(ya, yb, yc) - self.gy0) // self.cell)
+            for i in range(i0, i1 + 1):
+                for j in range(j0, j1 + 1):
+                    self.grid.setdefault((i, j), []).append(ti)
+
+    def find(self, x, y):
+        key = (int((x - self.gx0) // self.cell), int((y - self.gy0) // self.cell))
+        for ti in self.grid.get(key, ()):
+            xa, ya, xb, yb, xc, yc, det = self.tris[ti][:7]
+            l1 = ((xb - x) * (yc - y) - (xc - x) * (yb - y)) / det
+            l2 = ((xc - x) * (ya - y) - (xa - x) * (yc - y)) / det
+            if l1 >= -1e-9 and l2 >= -1e-9 and 1.0 - l1 - l2 >= -1e-9:
+                return ti
+        return -1
+
+    def inside(self, x, y):
+        return self.find(x, y) >= 0
+
+    def z(self, x, y):
+        key = (round(x, 3), round(y, 3))
+        v = self._cache.get(key)
+        if v is not None:
+            return v
+        ti = self.find(x, y)
+        if ti >= 0:
+            A, B, C = self.tris[ti][7:]
+            v = A * x + B * y + C
+        else:
+            v = self.plane_z(x, y)
+        if len(self._cache) > 200000:
+            self._cache.clear()
+        self._cache[key] = v
+        return v
+
+
+# ==========================================================================
+#  Design inputs (defaults = a passing example design)
+# ==========================================================================
+DEFAULTS = {
+    # Site
+    "x0": 0.0, "y0": 0.0, "rotation": 0.0, "units": "US Survey Foot",
+    "z_eg": 100.0, "gx": 3.0, "gy": 0.0,
+    "ground_src": "Contours in file (TIN)", "cont_filter": "CONT", "aoi_buffer": 50.0, "cont_spacing": 5.0,
+    "aoi_place": True,
+    "terrain_z": "As displayed (match contours in view)",
+    # Basin
+    "basin_type": "Dry Extended Detention",
+    "L": 150.0, "W": 60.0, "inlet_ratio": 0.60, "z_bot": 96.0, "s_bot": 1.0,
+    "corner_r": 10.0, "corner_seg": 8,
+    "m_in": 3.0, "m_ex": 3.0, "geotech_ok": False,
+    "bench": True, "z_bench": 99.0, "bench_w": 6.0, "z_pool": 99.0,
+    # Embankment
+    "top_w": 10.0, "z_top_override": 0.0, "soils_ok": True,
+    "trench": True, "trench_d": 4.0, "trench_bw": 4.0,
+    "stability_ok": False,
+    # Hydrology / spillways
+    "z_wq": 98.0, "z_des": 99.5, "z_100": 101.5, "q100": 60.0,
+    "es": True, "fb_es": 1.0, "fb_noes": 2.0,
+    "z_es_override": 0.0, "es_w_override": 0.0, "es_min_w": 8.0, "m_es": 3.0,
+    "es_side": "+Y side", "es_offset": -35.0, "es_lining": "Vegetated (natural ground)",
+    "es_full_q100": True,
+    # Outlet works
+    "riser_li": 4.0, "riser_wi": 4.0, "riser_t": 0.667, "z_riser": 98.5,
+    "base_t": 1.5, "base_proj": 1.0, "wq_orifice_in": 1.75,
+    "barrel_d_in": 24.0, "barrel_s": 1.0, "inv_in": 95.5,
+    "pipe_mat": "RCP - rubber gasket joints (AASHTO PP-63, App. List 14)",
+    "cradle": True, "cradle_side": 0.5, "cradle_base": 0.5,
+    "seepage": "Anti-seep collars", "n_collars": 0, "collar_p": 2.0, "collar_t": 1.0,
+    "apron": True, "apron_t": 1.5,
+    # Options
+    
+    "forebay": True, "fb_berm_h": 1.5,
+    "water": True, "trash_rack": True,
+    "levels_off": True, "item_type": True,
+    # Proposed contours
+    "contours": True, "ct_int": 1.0, "ct_major": 5, "ct_label": "All contours",
+    "ct_text_h": 2.0, "ct_label_sp": 100.0, "ct_exist": True,
+    # Calculation table placed in the drawing
+    "tbl_text_h": 2.0, "tbl_checks": True, "tbl_storage": True,
+}
+
+CT_LABEL_MODES = ["All contours", "Major contours only", "No labels"]
+
+# VDOT SWM level matrix (Hydraulics level filter). Every element is placed ByLevel (color, style,
+# weight). Levels come from the attached level library (Levels_element-templates_features.dgnlib)
+# when available; otherwise they are created with these ByLevel defaults: (rgb, weight, purpose).
+LV_PROP, LV_EXIST = "HYD_SWM_CONTOUR_PROP", "HYD_SWM_CONTOUR_EXIST"
+LV_RISER, LV_PIPE = "HYD_SWM_RISER", "HYD_SWM_PIPE"
+LV_EMB, LV_SPILL, LV_TEXT = "HYD_SWM_EMBANKMENT", "HYD_SWM_SPILLWAY", "HYD_SWM_TEXT"
+LV_POOL, LV_WQ = "HYD_SWM_WATER_POOL", "HYD_SWM_WATER_WQ"
+LV_DES, LV_Q100 = "HYD_SWM_WATER_DESIGN", "HYD_SWM_WATER_Q100"
+SWM_LEVELS = {
+    LV_PROP: ((150, 92, 40), 1, "Proposed SWM basin contours & tie-in slope grading"),
+    LV_EXIST: ((128, 128, 128), 1, "Existing terrain DTM contours within basin footprint"),
+    LV_RISER: ((190, 190, 186), 4, "Principal spillway risers, weir notches, intake boxes"),
+    LV_PIPE: ((214, 212, 204), 4, "Outlet barrels, spillway conduits, underdrain leads"),
+    LV_EMB: ((104, 150, 72), 2, "Dam crest alignment, berms, embankment slope limits"),
+    LV_SPILL: ((120, 120, 118), 2, "Emergency spillway crest, control section, riprap lining"),
+    LV_TEXT: ((150, 92, 40), 2, "WQV/10-Yr/100-Yr elevation labels & dimensions"),
+    LV_POOL: ((38, 98, 160), 1, "Permanent pool water surface"),
+    LV_WQ: ((120, 200, 235), 1, "Water-quality volume water surface"),
+    LV_DES: ((70, 150, 220), 1, "Design-storm water surface"),
+    LV_Q100: ((35, 95, 200), 1, "100-yr water surface"),
+}
+# Component key (MeshPart.level) -> HYD_SWM level actually used in the design file
+COMP_LEVEL = {
+    "SWM-Proposed-Grade": LV_PROP, "SWM-Contour-Major": LV_PROP, "SWM-Contour-Minor": LV_PROP,
+    "SWM-Contour-Existing": LV_EXIST,
+    "SWM-Riser-SWM1": LV_RISER, "SWM-Orifice": LV_RISER, "SWM-Trash-Rack": LV_RISER,
+    "SWM-Barrel-RCP": LV_PIPE, "SWM-Cradle-SWMDR": LV_PIPE, "SWM-Seepage-Control": LV_PIPE,
+    "SWM-Embankment": LV_EMB, "SWM-Cutoff-Trench": LV_EMB, "SWM-Forebay": LV_EMB,
+    "SWM-Emergency-Spillway": LV_SPILL, "SWM-Riprap": LV_SPILL,
+    "SWM-Contour-Text": LV_TEXT, "SWM-Calc-Table": LV_TEXT,
+    "SWM-Water-PermanentPool": LV_POOL, "SWM-Water-WQ": LV_WQ,
+    "SWM-Water-Design": LV_DES, "SWM-Water-Q100": LV_Q100,
+}
+COLOR_BYLEVEL, WEIGHT_BYLEVEL, STYLE_BYLEVEL = 0xFFFFFFFF, 0xFFFFFFFF, 0x7FFFFFFF
+
+
+def phys_level(key):
+    return COMP_LEVEL.get(key, key)
+
+
+# Levels whose display is turned off after the basin is placed (elements are still created)
+LEVELS_OFF = [LV_Q100, LV_DES, LV_WQ]
+
+ITEM_LIB = "VDOT SWM Basin"
+ITEM_TYPE = "SWM Basin Element"
+ITEM_PROPS = [("Component", "s"), ("Level", "s"), ("BasinID", "s"), ("BasinType", "s"),
+              ("VDOTReference", "s"), ("Elevation", "d"), ("BasinFloor", "d"), ("RiserCrest", "d"),
+              ("WQ_WSEL", "d"), ("Design_WSEL", "d"), ("Q100_WSEL", "d"), ("TopOfEmbankment", "d"),
+              ("Storage100_cf", "d"), ("Barrel", "s"),
+              ("Area_sf", "d"), ("Area_ac", "d"), ("AOI_Area_sf", "d"), ("AOI_Area_ac", "d")]
+# Proposed contour lines carry only their elevation
+CONTOUR_ITEM_TYPE = "SWM Proposed Contour"
+# Water-surface levels get their own item type holding only that surface's elevation + calcs
+_WATER_BASE = [("Elevation", "d"), ("Depth_ft", "d"), ("SurfaceArea_sf", "d"), ("SurfaceArea_ac", "d"),
+               ("Volume_cf", "d"), ("Volume_acft", "d")]
+WATER_ITEM_TYPES = {
+    "SWM-Water-WQ": ("SWM Water Quality WSEL", _WATER_BASE + [("Drawdown_hr", "d"), ("WQOrifice_in", "d")]),
+    "SWM-Water-Design": ("SWM Design Storm WSEL", list(_WATER_BASE)),
+    "SWM-Water-Q100": ("SWM 100-yr WSEL", _WATER_BASE + [("Freeboard_ft", "d"), ("TopOfEmbankment", "d")]),
+    "SWM-Cutoff-Trench": ("SWM Cutoff Trench", [
+        ("Depth_ft", "d"), ("BottomWidth_ft", "d"), ("TopWidth_ft", "d"), ("SideSlope", "s"),
+        ("Length_ft", "d"), ("BottomElev_min", "d"), ("BottomElev_max", "d"),
+        ("Excavation_cy", "d"), ("MinDepthReq_ft", "d"), ("DepthCheck", "s"), ("VDOTReference", "s")]),
+}
+LEVEL_REFS = {
+    "SWM-Riser-SWM1": "VDOT Std. SWM-1 riser",
+    "SWM-Trash-Rack": "VDOT Std. SWM-1 trash rack",
+    "SWM-Cradle-SWMDR": "VDOT Std. SWM-DR concrete cradle",
+    "SWM-Barrel-RCP": "RCP barrel, rubber gasket joints (Sec. 11.6.4)",
+    "SWM-Seepage-Control": "Seepage control (Sec. 11.6.4)",
+    "SWM-Cutoff-Trench": "Cutoff / core trench (Sec. 11.6.4)",
+    "SWM-Embankment": "Embankment (Sec. 11.6.4)",
+    "SWM-Emergency-Spillway": "Auxiliary spillway (Sec. 11.6)",
+}
+
+BASIN_TYPES = ["Dry Extended Detention", "Wet Pond (permanent pool)"]
+PIPE_MATERIALS = ["RCP - rubber gasket joints (AASHTO PP-63, App. List 14)",
+                  "RCP - mortar / non-gasketed joints", "HDPE", "CMP"]
+SEEPAGE_TYPES = ["Anti-seep collars", "Filter diaphragm"]
+ES_LININGS = ["Vegetated (natural ground)", "Riprap (Class AI/I)", "Concrete / EC-3 lining"]
+UNIT_CHOICES = ["US Survey Foot", "International Foot"]
+GROUND_SOURCES = ["Planar (typed values)", "Contours in file (TIN)"]
+TERRAIN_Z_MODES = ["As displayed (match contours in view)", "Auto-correct m/ft unit mismatch"]
+ELEV_KEYS = ["z_bot", "z_bench", "z_pool", "z_wq", "z_des", "z_100", "z_riser", "inv_in",
+             "z_es_override", "z_top_override"]   # shifted together when snapping to ground
+
+
+# ==========================================================================
+#  Basin design engine
+# ==========================================================================
+class BasinDesign(object):
+    def __init__(self, p, ground=None):
+        self.p = dict(DEFAULTS)
+        self.p.update(p)
+        self.checks = []
+        self.notes = []
+        self.r = {}
+        self.tin = ground if (ground is not None and self.p["ground_src"].startswith("Contours")) else None
+        a = math.radians(self.p["rotation"])
+        self._c, self._s = math.cos(a), math.sin(a)
+        self._compute()
+
+    # ---------------------------------------------------------------- utils
+    def chk(self, status, title, detail, ref):
+        self.checks.append((status, title, detail, ref))
+
+    def to_world(self, x, y):
+        return (self.p["x0"] + x * self._c - y * self._s, self.p["y0"] + x * self._s + y * self._c)
+
+    def to_local(self, X, Y):
+        dx, dy = X - self.p["x0"], Y - self.p["y0"]
+        return (dx * self._c + dy * self._s, -dx * self._s + dy * self._c)
+
+    def ea(self, e):
+        """Index of the start vertex of the straight part of original edge e
+        (0 = -Y side, 1 = outlet end, 2 = +Y side, 3 = inlet end)."""
+        return self.E[e]
+
+    def eb(self, e):
+        return (self.E[e] + 1) % self.NV
+
+    def emid(self, ring, e):
+        return lerp3(ring[self.ea(e)], ring[self.eb(e)], 0.5)
+
+    def zg(self, x, y):
+        if self.tin is not None:
+            X, Y = self.to_world(x, y)
+            return self.tin.z(X, Y)
+        p = self.p
+        return p["z_eg"] - p["gx"] / 100.0 * x - p["gy"] / 100.0 * y
+
+    def ring_in(self, z):
+        """Horizontal interior ring (finished grade) at elevation z."""
+        p = self.p
+        if self.has_bench and z > self.z_bench + 1e-6:
+            d = p["m_in"] * (z - self.z_bench)
+            return offset_ring(self.bench_out, lambda i: (d, d), lambda x, y, i: z)
+        r0 = self.R0
+        return offset_ring(r0, lambda i: (p["m_in"] * (z - r0[i][2]), p["m_in"] * (z - r0[(i + 1) % len(r0)][2])),
+                           lambda x, y, i: z)
+
+    def x_wet(self, z):
+        p = self.p
+        s = p["s_bot"] / 100.0
+        if s < 1e-9:
+            return -1e9 if z >= self.z_out else 1e9
+        return p["L"] / 2.0 - (z - self.z_out) / s
+
+    def water_poly(self, z):
+        if z <= self.z_out + 1e-6:
+            return []
+        return clip_halfplane_x(self.ring_in(min(z, self.z_top)), self.x_wet(z))
+
+    def area(self, z):
+        poly = self.water_poly(z)
+        return poly_area_xy(poly) if len(poly) >= 3 else 0.0
+
+    def volume_between(self, z1, z2, dz=0.05):
+        if z2 <= z1:
+            return 0.0
+        n = max(2, int(math.ceil((z2 - z1) / dz)))
+        h = (z2 - z1) / n
+        v = 0.0
+        a_prev = self.area(z1)
+        for k in range(1, n + 1):
+            a = self.area(z1 + k * h)
+            v += 0.5 * (a_prev + a) * h
+            a_prev = a
+        return v
+
+    def z_ch(self, x, y):
+        """Elevation of the emergency spillway channel surface (inf where no notch)."""
+        if not self.es_geom:
+            return 1e9
+        c, d_e, n_e, B, m = self.es_geom
+        if x * n_e[0] + y * n_e[1] <= 0.0:
+            return 1e9
+        lat = abs((x - c[0]) * d_e[0] + (y - c[1]) * d_e[1])
+        return self.z_sp + max(0.0, lat - B / 2.0) / m
+
+    # -------------------------------------------------------------- compute
+    def _compute(self):
+        p = self.p
+        r = self.r
+        L, W = p["L"], p["W"]
+        w_in = W * p["inlet_ratio"]
+        s = p["s_bot"] / 100.0
+        self.z_out = p["z_bot"]
+        z_inl = self.z_out + s * L
+        R0 = [(-L / 2, -w_in / 2, z_inl), (L / 2, -W / 2, self.z_out),
+              (L / 2, W / 2, self.z_out), (-L / 2, w_in / 2, z_inl)]
+        self.R0, self.E, r["corner_r"] = fillet_poly(
+            R0, max(0.0, p["corner_r"]), int(p["corner_seg"]),
+            lambda x, y: self.z_out + s * (L / 2.0 - x))
+        self.NV = len(self.R0)
+        r["z_inlet_floor"] = z_inl
+        wet = p["basin_type"].startswith("Wet")
+        self.wet = wet
+
+        # ---- top of embankment (freeboard)
+        fb_req = p["fb_es"] if p["es"] else p["fb_noes"]
+        z_top_auto = math.ceil((p["z_100"] + fb_req) * 10.0 - 1e-6) / 10.0
+        self.z_top = p["z_top_override"] if p["z_top_override"] > 0 else z_top_auto
+        r["fb_req"] = fb_req
+        r["z_top"] = self.z_top
+
+        # ---- safety bench
+        self.has_bench = bool(p["bench"]) and (z_inl < p["z_bench"] < self.z_top)
+        self.z_bench = p["z_bench"]
+        if self.has_bench:
+            r0 = self.R0
+            zb = self.z_bench
+            bin_ = offset_ring(r0, lambda i: (p["m_in"] * (zb - r0[i][2]), p["m_in"] * (zb - r0[(i + 1) % len(r0)][2])),
+                               lambda x, y, i: zb)
+            self.bench_in = bin_
+            self.bench_out = offset_ring(bin_, lambda i: (p["bench_w"], p["bench_w"]), lambda x, y, i: zb)
+
+        # ---- emergency spillway crest
+        if p["es"]:
+            self.z_sp = p["z_es_override"] if p["z_es_override"] > 0 else round(p["z_des"] + 1.0, 2)
+        else:
+            self.z_sp = None
+        r["z_sp"] = self.z_sp
+
+        # ---- interior rings
+        R_top_in = self.ring_in(self.z_top)
+        self.R_top_in = R_top_in
+        crest_out = offset_ring(R_top_in, lambda i: (p["top_w"], p["top_w"]), lambda x, y, i: self.z_top)
+        self.crest_out = crest_out
+        crest_cl = offset_ring(R_top_in, lambda i: (p["top_w"] / 2, p["top_w"] / 2), lambda x, y, i: self.z_top)
+        self.crest_cl = crest_cl
+
+        # ---- catch (toe / daylight) ring, per vertex
+        m_e = p["m_ex"]
+        toe, fill_v = [], []
+        for i in range(self.NV):
+            def pt_at(delta, i=i, up=None):
+                ring = offset_ring(crest_out, lambda k: (delta, delta), lambda x, y, k: 0.0)
+                return ring[i]
+            z0 = self.zg(crest_out[i][0], crest_out[i][1])
+            is_fill = z0 < self.z_top
+            fill_v.append(is_fill)
+            sign = -1.0 if is_fill else 1.0
+
+            def f(delta, i=i, sign=sign):
+                q = pt_at(delta)
+                return (self.z_top + sign * delta / m_e) - self.zg(q[0], q[1])
+            hi = 5.0
+            while hi < 5000 and (f(hi) > 0) == (f(0.0) > 0):
+                hi *= 2.0
+            dlt = bisect(f, 0.0, hi) if hi < 5000 else 0.0
+            q = pt_at(dlt)
+            toe.append((q[0], q[1], self.z_top + sign * dlt / m_e))
+        self.toe, self.fill_v = toe, fill_v
+        self.has_berm = any(fill_v)
+
+        # spillway exterior ring (fill vertices only)
+        if self.z_sp is not None:
+            ext_sp = []
+            for i in range(self.NV):
+                if fill_v[i] and toe[i][2] < self.z_sp < self.z_top:
+                    d = m_e * (self.z_top - self.z_sp)
+                    q = offset_ring(crest_out, lambda k: (d, d), lambda x, y, k: self.z_sp)[i]
+                    ext_sp.append(q)
+                else:
+                    ext_sp.append(crest_out[i])
+            self.ext_sp = ext_sp
+        else:
+            self.ext_sp = None
+
+        # ---- interior ring at existing ground (per vertex)
+        rin_g = []
+        for i in range(self.NV):
+            zlo = self.R0[i][2]
+
+            def fi(z, i=i):
+                q = self.ring_in(z)[i]
+                return z - self.zg(q[0], q[1])
+            if fi(self.z_top) <= 0:
+                rin_g.append(R_top_in[i])
+            elif fi(zlo) >= 0:
+                rin_g.append(self.R0[i])
+            else:
+                zz = bisect(fi, zlo, self.z_top)
+                q = self.ring_in(zz)[i]
+                rin_g.append((q[0], q[1], zz))
+        self.rin_g = rin_g
+
+        # ---- interior profile (finished grade)
+        prof = [self.R0]
+        levels = []
+        if self.has_bench:
+            prof.append(self.bench_in)
+            prof.append(self.bench_out)
+        if self.z_sp is not None:
+            zlo = self.z_bench if self.has_bench else max(v[2] for v in self.R0)
+            if zlo < self.z_sp < self.z_top:
+                levels.append(self.z_sp)
+        for z in sorted(levels):
+            prof.append(self.ring_in(z))
+        prof.append(R_top_in)
+        self.n_interior = len(prof)
+        prof.append(crest_out)
+        if self.ext_sp is not None:
+            prof.append(self.ext_sp)
+        prof.append(toe)
+        self.grade_rings = prof
+
+        # ---- riser & barrel
+        t = p["riser_t"]
+        lo, wo = p["riser_li"] + 2 * t, p["riser_wi"] + 2 * t
+        self.riser_x = L / 2.0 - lo / 2.0 - 2.0
+        r["riser_outer"] = (lo, wo)
+        D = p["barrel_d_in"] / 12.0
+        tw = (p["barrel_d_in"] / 12.0 + 1.0) / 12.0         # ASTM C76 Wall B: t(in) = D(ft) + 1
+        self.D, self.tw, self.OD = D, tw, D + 2 * tw
+        x_start = self.riser_x + p["riser_li"] / 2.0
+        x_toe = self.emid(toe, 1)[0]
+        x_end = max(x_toe + 3.0, self.emid(crest_out, 1)[0] + 3.0)
+        self.x_start, self.x_end = x_start, x_end
+        Lh = x_end - x_start
+        self.inv_out = p["inv_in"] - p["barrel_s"] / 100.0 * Lh
+        r["barrel_L"] = math.hypot(Lh, p["inv_in"] - self.inv_out)
+        r["inv_out"] = self.inv_out
+        r["zg_outlet"] = self.zg(x_end, 0.0)
+
+        # ---- emergency spillway geometry
+        self.es_geom = None
+        if p["es"]:
+            e = 2 if p["es_side"].startswith("+") else 0
+            a, b = crest_cl[self.ea(e)], crest_cl[self.eb(e)]
+            d_e = v_unit((b[0] - a[0], b[1] - a[1], 0.0))
+            n_e = (d_e[1], -d_e[0], 0.0)
+            mid = lerp3(a, b, 0.5)
+            off = p["es_offset"] * (-1.0 if e == 2 else 1.0)   # +offset = toward outlet (+X)
+            c = (mid[0] + d_e[0] * off, mid[1] + d_e[1] * off, self.z_sp)
+            h = p["z_100"] - self.z_sp
+            q_req_full = p["q100"]
+            self.edge_es = e
+            r["es_h"] = h
+            r["es_edge_len"] = v_len(v_sub(b, a))
+            r["es_c"] = c
+            self._principal_capacity()
+            q_req = q_req_full if p["es_full_q100"] else max(0.0, q_req_full - r["Qp"])
+            if h > 0.05:
+                L_req = q_req / (2.6 * h ** 1.5)
+            else:
+                L_req = float("inf")
+            r["es_L_req"] = L_req
+            B = p["es_w_override"] if p["es_w_override"] > 0 else (
+                max(p["es_min_w"], math.ceil(L_req)) if math.isfinite(L_req) else p["es_min_w"])
+            r["es_B"] = B
+            r["Qes"] = 2.6 * B * max(h, 0.0) ** 1.5
+            self.es_geom = (c, d_e, n_e, B, p["m_es"])
+        else:
+            self._principal_capacity()
+
+        # ---- hydraulics / storage
+        self._stage_storage()
+        self._drawdown()
+        self._seepage()
+        self._forebay()
+        self._volumes()
+        self._buoyancy()
+        self._checks()
+
+    # ------------------------------------------------------- hydraulics
+    def _principal_capacity(self):
+        p, r = self.p, self.r
+        h_w = max(0.0, p["z_100"] - p["z_riser"])
+        P = 2.0 * (p["riser_li"] + p["riser_wi"])
+        Qw = 3.0 * P * h_w ** 1.5                                   # sharp-crested weir, C = 3.0
+        A_top = p["riser_li"] * p["riser_wi"]
+        Qo = 0.6 * A_top * math.sqrt(2 * G * h_w) if h_w > 0 else 0.0  # riser top as orifice
+        D = p["barrel_d_in"] / 12.0
+        A = math.pi * D * D / 4.0
+        L_b = self.r.get("barrel_L", 60.0)
+        n = 0.013
+        Kp = 5087.0 * n * n / (p["barrel_d_in"] ** (4.0 / 3.0))
+        inv_out = getattr(self, "inv_out", p["inv_in"] - p["barrel_s"] / 100.0 * 50.0)
+        H = max(0.0, p["z_100"] - (inv_out + D / 2.0))
+        Qb = A * math.sqrt(2 * G * H / (1.0 + 0.5 + 1.0 + Kp * L_b)) if H > 0 else 0.0  # Ke=0.5, Kb=1.0
+        r["Qp_weir"], r["Qp_orif"], r["Qp_barrel"] = Qw, Qo, Qb
+        r["Qp"] = min(Qw, Qo, Qb)
+
+    def _stage_storage(self):
+        p, r = self.p, self.r
+        z0 = self.z_out
+        rows = []
+        z = math.floor(z0 * 2) / 2.0
+        if z < z0:
+            z += 0.5
+        zs = [z0] + [z + 0.5 * k for k in range(0, 200) if z + 0.5 * k <= self.z_top + 1e-6]
+        zs = sorted(set([round(v, 3) for v in zs] + [p["z_wq"], p["z_des"], p["z_100"], self.z_top]))
+        vol, prev = 0.0, z0
+        for zz in zs:
+            if zz < z0:
+                continue
+            vol += self.volume_between(prev, zz)
+            prev = zz
+            rows.append((zz, self.area(zz), vol))
+        r["stage_storage"] = rows
+
+        def V(z):
+            return self.volume_between(z0, z)
+        r["V_wq"] = V(p["z_wq"]) - (V(p["z_pool"]) if self.wet else 0.0)
+        r["V_des"] = V(p["z_des"]) - (V(p["z_pool"]) if self.wet else 0.0)
+        r["V_100"] = V(p["z_100"]) - (V(p["z_pool"]) if self.wet else 0.0)
+        r["V_pool"] = V(p["z_pool"]) if self.wet else 0.0
+
+    def _drawdown(self):
+        p, r = self.p, self.r
+        d = p["wq_orifice_in"] / 12.0
+        A = math.pi * d * d / 4.0
+        z_inv = p["z_pool"] if self.wet else self.z_out
+        zc = z_inv + d / 2.0
+        z, t = p["z_wq"], 0.0
+        dz = 0.02
+        while z > zc + dz and A > 0:
+            zm = z - dz / 2
+            Q = 0.6 * A * math.sqrt(2 * G * (zm - zc))
+            t += self.area(zm) * dz / Q
+            z -= dz
+        r["drawdown_hr"] = t / 3600.0
+        r["orifice_inv"] = z_inv
+
+    def _seepage(self):
+        p, r = self.p, self.r
+        y = max(0.0, p["z_100"] - p["inv_in"])
+        s = p["barrel_s"] / 100.0
+        Ls = y * (p["m_in"] + 4.0) * (1.0 + s / (0.25 - s)) if s < 0.25 else 0.0
+        r["Ls"] = Ls
+        n_req = int(math.ceil(0.15 * Ls / (2.0 * p["collar_p"]))) if p["collar_p"] > 0 else 99
+        r["n_collars_req"] = max(1, n_req)
+        r["n_collars"] = p["n_collars"] if p["n_collars"] > 0 else r["n_collars_req"]
+
+    def _forebay(self):
+        p, r = self.p, self.r
+        r["fb_on"] = bool(p["forebay"])
+        if not p["forebay"]:
+            return
+        target = 0.10 * max(r["V_des"], 0.0)
+        w_in = p["W"] * p["inlet_ratio"]
+        h = p["fb_berm_h"]
+        Lf = target / max(w_in * h, 1.0)
+        Lf = min(max(Lf, 10.0), p["L"] / 3.0)
+        x_f = -p["L"] / 2.0 + Lf
+        w_f = w_in + (p["W"] - w_in) * (Lf / p["L"])
+        r["fb_L"], r["fb_x"] = Lf, x_f
+        r["fb_V"] = Lf * 0.5 * (w_in + w_f) * h
+        r["fb_target"] = target
+
+    def _volumes(self):
+        """Cut / fill by integrating the finished grade surface against existing ground."""
+        cut = fill = 0.0
+        part = MeshPart("tmp", "", (0, 0, 0))
+        self._build_grade(part, open_only=True)
+        for f in part.faces:
+            for k in range(1, len(f) - 1):
+                tri = (f[0], f[k], f[k + 1])
+                hs = [q[2] - self.zg(q[0], q[1]) for q in tri]
+                a = 0.5 * abs((tri[1][0] - tri[0][0]) * (tri[2][1] - tri[0][1]) -
+                              (tri[2][0] - tri[0][0]) * (tri[1][1] - tri[0][1]))
+                if a < 1e-9:
+                    continue
+                pos = self._tri_pos_integral(hs)
+                neg = self._tri_pos_integral([-h for h in hs])
+                fill += a * pos
+                cut += a * neg
+        self.r["fill_cy"] = fill / 27.0
+        self.r["cut_cy"] = cut / 27.0
+
+    @staticmethod
+    def _tri_pos_integral(h):
+        """Mean of max(h,0) over a triangle with linear h at vertices."""
+        hs = sorted(h)
+        if hs[0] >= 0:
+            return sum(hs) / 3.0
+        if hs[2] <= 0:
+            return 0.0
+        if hs[1] <= 0:      # one positive vertex
+            hp = hs[2]
+            return hp ** 3 / (3.0 * (hp - hs[0]) * (hp - hs[1]))
+        hn = hs[0]          # one negative vertex -> total minus negative piece
+        neg = (-hn) ** 3 / (3.0 * (hs[1] - hn) * (hs[2] - hn))
+        return sum(hs) / 3.0 + neg
+
+    def _buoyancy(self):
+        p, r = self.p, self.r
+        t = p["riser_t"]
+        lo, wo = r["riser_outer"]
+        bl, bw = lo + 2 * p["base_proj"], wo + 2 * p["base_proj"]
+        h_wall = p["z_riser"] - p["inv_in"]
+        v_walls = (lo * wo - p["riser_li"] * p["riser_wi"]) * h_wall
+        v_base = bl * bw * p["base_t"]
+        weight = 150.0 * (v_walls + v_base)
+        h_sub = max(0.0, min(p["z_100"], p["z_riser"]) - p["inv_in"])
+        uplift = 62.4 * (lo * wo * h_sub + v_base)
+        r["buoy_fs"] = weight / uplift if uplift > 0 else 99.0
+
+    # ------------------------------------------------------- compliance
+    def _checks(self):
+        p, r = self.p, self.r
+        ref = REF_MANUAL
+        fb = self.z_top - p["z_100"]
+        # existing-ground source
+        if self.tin is not None:
+            tin = self.tin
+            self.chk(INFO, "Existing ground source",
+                     "TIN from %d contour(s), %d points, El. %.2f - %.2f%s" %
+                     (len(tin.contours), tin.n_pts, tin.zmin, tin.zmax,
+                      (" (%s)" % tin.source) if tin.source else ""), "Contours read from design file")
+            footprint = [self.to_world(q[0], q[1]) for q in self.toe] + \
+                        [self.to_world(self.x_end, 0.0)]
+            out_tin = sum(1 for q in footprint if not tin.inside(q[0], q[1]))
+            out_aoi = 0
+            if tin.aoi:
+                out_aoi = sum(1 for q in footprint if not point_in_poly(q[0], q[1], tin.aoi))
+            if out_tin:
+                self.chk(WARN, "Ground coverage",
+                         "%d of %d catch/outlet points fall outside the contour TIN; ground there is "
+                         "extrapolated from a best-fit plane. Enlarge the AOI buffer or move the basin." %
+                         (out_tin, len(footprint)), "Survey coverage")
+            elif out_aoi:
+                self.chk(WARN, "Area of interest",
+                         "%d of %d catch/outlet points lie outside the picked AOI shape." %
+                         (out_aoi, len(footprint)), "Site layout")
+            else:
+                self.chk(PASS, "Ground coverage", "Full grading footprint lies inside the contour TIN%s." %
+                         (" and AOI shape" if tin.aoi else ""), "Survey coverage")
+        elif p["ground_src"].startswith("Contours"):
+            self.chk(WARN, "Existing ground source",
+                     "Contours selected but none loaded - using the planar ground values.", "Pick an AOI shape")
+        # elevation order
+        z_low = p["z_pool"] if self.wet else self.z_out
+        order_ok = self.z_out <= z_low < p["z_wq"] <= p["z_des"] < p["z_100"] < self.z_top
+        self.chk(PASS if order_ok else FAIL, "Stage order",
+                 "Floor %.2f%s < WQ %.2f <= Design %.2f < Q100 %.2f < Top %.2f" %
+                 (self.z_out, (" / Pool %.2f" % p["z_pool"]) if self.wet else "", p["z_wq"], p["z_des"],
+                  p["z_100"], self.z_top), "Input consistency")
+        # freeboard
+        need = p["fb_es"] if p["es"] else p["fb_noes"]
+        self.chk(PASS if fb >= need - 1e-6 else FAIL, "Embankment freeboard",
+                 "Top %.2f - Q100 WSEL %.2f = %.2f ft (req. %.1f ft %s emergency spillway)" %
+                 (self.z_top, p["z_100"], fb, need, "with" if p["es"] else "without"),
+                 ref + " Sec. 11.6 Step 8; VA SWM Handbook" if not p["es"] else ref + " Sec. 11.6 Step 8")
+        # slopes
+        for key, label in (("m_in", "Interior side slope"), ("m_ex", "Exterior side slope")):
+            m = p[key]
+            if m >= 3.0 - 1e-6:
+                st, d = PASS, "%.1fH:1V (3H:1V or flatter)" % m
+            elif m >= 2.0 - 1e-6 and p["geotech_ok"]:
+                st, d = WARN, "%.1fH:1V accepted ONLY with documented geotechnical / structural approval" % m
+            else:
+                st, d = FAIL, "%.1fH:1V is steeper than 3H:1V%s" % (m, "" if m >= 2.0 else " and the 2H:1V absolute limit")
+            self.chk(st, label, d, ref + " Sec. 11.6.4 / 11.6.5")
+        depth100 = p["z_100"] - self.z_out
+        if p["m_in"] < 4.0 and depth100 > 3.0:
+            self.chk(INFO, "Safety slope", "Ponded depth %.1f ft: use 4H:1V interior slopes or show safety fencing on the plans" % depth100,
+                     ref + " Sec. 11.6.5")
+        # top width
+        if p["corner_r"] > r["corner_r"] + 0.05:
+            self.chk(WARN, "Corner radius", "Requested %.1f ft reduced to %.1f ft to fit the floor edges" %
+                     (p["corner_r"], r["corner_r"]), ref + " Sec. 11.6.5")
+        self.chk(PASS if p["top_w"] >= 10.0 - 1e-6 else FAIL, "Embankment top width",
+                 "%.1f ft (min. 10 ft)" % p["top_w"], ref + " Sec. 11.6.4")
+        # length-to-width
+        w_avg = 0.5 * (p["W"] + p["W"] * p["inlet_ratio"])
+        lw = p["L"] / w_avg
+        st = PASS if lw >= 3.0 - 1e-6 else (WARN if lw >= 2.0 - 1e-6 else FAIL)
+        self.chk(st, "Length : width ratio", "%.2f : 1 (min. 2:1, desirable 3:1); wedge shape, wider at outlet: %s" %
+                 (lw, "yes" if p["inlet_ratio"] < 1.0 else "no"), ref + " Sec. 11.6.5")
+        # bottom slope
+        sb = p["s_bot"]
+        if self.wet:
+            self.chk(INFO, "Bottom slope", "%.2f%% (wet pond floor below permanent pool)" % sb, ref + " Sec. 11.6.5")
+        else:
+            self.chk(PASS if 0.5 - 1e-6 <= sb <= 2.0 + 1e-6 else FAIL, "Dry basin bottom slope",
+                     "%.2f%% (0.5%% - 2%%)" % sb, ref + " Sec. 11.6.5")
+        # depths
+        d_primary = p["z_riser"] - (p["z_pool"] if self.wet else self.z_out)
+        self.chk(PASS if d_primary <= 3.0 + 1e-6 else WARN, "Depth to primary outflow",
+                 "%.2f ft from %s to riser crest (<= 3 ft if possible; otherwise fence + safety bench)" %
+                 (d_primary, "permanent pool" if self.wet else "basin bottom"), ref + " Sec. 11.6.5")
+        d_wq = p["z_wq"] - (p["z_pool"] if self.wet else self.z_out)
+        d_des = p["z_des"] - (p["z_pool"] if self.wet else self.z_out)
+        self.chk(PASS if d_wq <= 2.0 + 1e-6 and d_des <= 4.0 + 1e-6 else WARN, "Ponded depths",
+                 "WQ %.2f ft (desirable ~2 ft); design storm %.2f ft (desirable ~4 ft)" % (d_wq, d_des),
+                 ref + " Sec. 11.6.4")
+        if depth100 > 3.0:
+            self.chk(INFO, "Safety fencing",
+                     "100-yr ponded depth %.1f ft > 3 ft: fencing may be required (not modeled; show on plans)" % depth100,
+                     ref + " Sec. 11.3.8")
+            self.chk(PASS if self.has_bench else WARN, "Safety bench",
+                     "Safety bench %s" % ("provided at El. %.2f, %.0f ft wide" % (self.z_bench, p["bench_w"]) if self.has_bench else "recommended (depth > 3 ft)"),
+                     ref + " Sec. 11.6.5")
+        self.chk(INFO, "Maintenance access", "Provide 10-ft wide maintenance access with gate sized for equipment (Std. PE-1)",
+                 ref + " Sec. 11.3.8")
+        # dam height
+        if self.has_berm:
+            toes = [self.toe[i][2] for i in range(self.NV) if self.fill_v[i]]
+            H = self.z_top - min(toes + [self.zg(self.x_end, 0.0)])
+        else:
+            H = 0.0
+        r["dam_H"] = H
+        if H > 15.0 or self.wet:
+            self.chk(WARN, "Embankment seepage design",
+                     "Dam height %.1f ft%s: homogeneous embankment with seepage controls or zoned embankment per DEQ" %
+                     (H, " / permanent pool" if self.wet else ""), ref + " Sec. 11.6.4")
+        else:
+            self.chk(PASS, "Embankment height", "%.1f ft above downstream toe (<= 15 ft)" % H, ref + " Sec. 11.6.4")
+        self.chk(PASS if p["soils_ok"] else WARN, "Embankment / foundation soils",
+                 "ML or CL (AASHTO A-4 or finer) %s; otherwise undercut >= 4 ft or use liner/membrane trench" %
+                 ("confirmed" if p["soils_ok"] else "NOT confirmed"), ref + " Sec. 11.6.4")
+        if self.has_berm:
+            self.chk(PASS if (p["trench"] and p["trench_d"] >= 4.0 - 1e-6) else WARN, "Cutoff / core trench",
+                     "%s" % ("%.1f ft deep x %.1f ft bottom width" % (p["trench_d"], p["trench_bw"]) if p["trench"] else "not provided"),
+                     ref + " Sec. 11.6.4")
+        self.chk(PASS if p["stability_ok"] else WARN, "Seepage & slope stability analysis",
+                 "FS >= 1.5 for normal pool and rapid drawdown: %s" % ("documented" if p["stability_ok"] else "required - not yet documented"),
+                 ref + " Sec. 11.6.4")
+        # emergency spillway
+        q100 = p["q100"]
+        if p["es"]:
+            self.chk(PASS if self.z_sp >= p["z_des"] + 1.0 - 1e-6 else FAIL, "Auxiliary spillway crest",
+                     "Crest %.2f >= design-storm WSEL %.2f + 1.0 ft" % (self.z_sp, p["z_des"]), ref + " Sec. 11.6 Step 7")
+            h = r["es_h"]
+            if h <= 0.05:
+                self.chk(FAIL, "Auxiliary spillway head", "100-yr WSEL is not above the spillway crest", ref + " Sec. 11.6 Step 7")
+            else:
+                self.chk(PASS if r["es_B"] >= r["es_L_req"] - 1e-6 else FAIL, "Auxiliary spillway width",
+                         "Q = 2.6 L h^1.5, h = %.2f ft -> L req. %.1f ft; provided %.1f ft (%s)" %
+                         (h, r["es_L_req"], r["es_B"], "principal assumed blocked" if p["es_full_q100"] else "Q100 - principal"),
+                         ref + " Sec. 11.6 Step 7")
+            tot = r["Qes"] + r["Qp"]
+            self.chk(PASS if tot >= q100 - 1e-6 else FAIL, "100-yr conveyance (no overtopping)",
+                     "Principal %.1f + auxiliary %.1f = %.1f cfs vs Q100 %.1f cfs" % (r["Qp"], r["Qes"], tot, q100),
+                     ref + " Sec. 11.6 / 11.7.6.3")
+            c = r["es_c"]
+            zg_c = self.zg(c[0], c[1])
+            natural = self.z_sp <= zg_c + 1e-6
+            lining = p["es_lining"]
+            if natural:
+                st, d = PASS, "Control section El. %.2f is in cut (existing ground %.2f)" % (self.z_sp, zg_c)
+            elif not lining.startswith("Vegetated"):
+                st, d = WARN, "Control section is %.2f ft above existing ground (on fill) - non-erodible lining: %s" % (self.z_sp - zg_c, lining)
+            else:
+                st, d = FAIL, "Control section is %.2f ft above existing ground (on fill) with vegetated lining - relocate to natural ground or armour" % (self.z_sp - zg_c)
+            self.chk(st, "Spillway in natural ground", d, ref + " Sec. 11.6.6 / DEQ")
+            need_len = r["es_B"] + 2 * p["m_es"] * (self.z_top - self.z_sp) + 10.0
+            self.chk(PASS if need_len <= r["es_edge_len"] - 2 * abs(p["es_offset"]) else WARN, "Spillway fits embankment side",
+                     "Notch top width %.0f ft on %.0f ft straight crest side (offset %.0f ft); keep the notch off the rounded corners" % (need_len - 10.0, r["es_edge_len"], p["es_offset"]),
+                     "Geometry")
+        else:
+            cap = 0.5 * r["Qp"]
+            self.chk(PASS if cap >= q100 - 1e-6 else FAIL, "Principal spillway (no auxiliary)",
+                     "50%% clogged capacity %.1f cfs vs Q100 %.1f cfs (weir %.0f / orifice %.0f / barrel %.0f)" %
+                     (cap, q100, r["Qp_weir"], r["Qp_orif"], r["Qp_barrel"]), ref + " Sec. 11.7.6.3")
+        # outlet works
+        self.chk(INFO, "Principal spillway capacity at Q100",
+                 "%.1f cfs (riser weir %.0f, riser orifice %.0f, barrel pipe-flow %.0f cfs)" %
+                 (r["Qp"], r["Qp_weir"], r["Qp_orif"], r["Qp_barrel"]), "VESCH Std. 3.14 method")
+        self.chk(PASS if p["z_wq"] <= p["z_riser"] <= p["z_des"] else WARN, "Riser crest", "Std. SWM-1 riser crest El. %.2f (between WQ and design WSEL)" % p["z_riser"],
+                 ref + " Sec. 11.7.6.3")
+        ok_mat = p["pipe_mat"].startswith("RCP - rubber")
+        self.chk(PASS if ok_mat else FAIL, "Barrel pipe material", p["pipe_mat"], ref + " Sec. 11.6.4")
+        self.chk(PASS if p["cradle"] else FAIL, "Concrete cradle",
+                 "Full length riser to outlet per Std. SWM-DR: %s" % ("provided" if p["cradle"] else "MISSING"), ref + " Sec. 11.6.4 / 11.7.6.3")
+        if p["seepage"].startswith("Anti"):
+            n = r["n_collars"]
+            self.chk(PASS if n >= r["n_collars_req"] else FAIL, "Anti-seep collars",
+                     "%d collar(s), %.1f ft projection; req. %d (Ls = %.1f ft, +15%% seepage length)" %
+                     (n, p["collar_p"], r["n_collars_req"], r["Ls"]), "VESCH Std. 3.14; " + ref + " Sec. 11.6.4")
+        else:
+            self.chk(PASS, "Seepage control", "Filter diaphragm around barrel (design per DEQ / NRCS)", ref + " Sec. 11.6.4")
+        self.chk(PASS if self.p["inv_in"] <= self.z_out + 1e-6 else WARN, "Barrel invert at riser",
+                 "%.2f (basin outlet floor %.2f)" % (p["inv_in"], self.z_out), "Geometry")
+        zgo = r["zg_outlet"]
+        if self.inv_out > zgo + 0.1:
+            self.chk(FAIL, "Barrel outlet", "Outlet invert %.2f is above existing ground %.2f" % (self.inv_out, zgo), "Geometry")
+        else:
+            self.chk(PASS if zgo - self.inv_out <= 3.0 else INFO, "Barrel outlet",
+                     "Outlet invert %.2f, ground %.2f%s" % (self.inv_out, zgo, "" if zgo - self.inv_out <= 3.0 else " - outfall channel required"),
+                     "Geometry")
+        self.chk(PASS if r["buoy_fs"] >= 1.25 else WARN, "Riser flotation",
+                 "FS = %.2f (empty riser); base loaded with Class I stone per manual" % r["buoy_fs"], ref + " Sec. 11.7.6.3")
+        # water quality
+        dd = r["drawdown_hr"]
+        self.chk(PASS if dd >= 30.0 else FAIL, "WQV drawdown time",
+                 "%.1f hr through %.2f in. orifice (>= 30 hr)" % (dd, p["wq_orifice_in"]), ref + " Table 11-7")
+        if self.wet:
+            pd = p["z_pool"] - self.z_out
+            self.chk(PASS if pd <= 3.0 + 1e-6 else WARN, "Permanent pool depth", "%.1f ft (3 ft max if possible); drain valve required" % pd,
+                     ref + " Table 11-7")
+        if p["forebay"]:
+            self.chk(PASS if r["fb_V"] >= r["fb_target"] - 1e-6 else WARN, "Sediment forebay",
+                     "%.0f cf vs 10%% of detention volume %.0f cf (length %.0f ft)" % (r["fb_V"], r["fb_target"], r["fb_L"]),
+                     ref + " Sec. 11.6.6")
+        else:
+            self.chk(FAIL if not self.wet else WARN, "Sediment forebay", "Required for ED / enhanced ED basins", ref + " Sec. 11.6.6 / Table 11-7")
+
+    # ================================================================ geometry
+    def _stations(self, rings, dense_edge=None):
+        st = []
+        base = rings[-1]
+        n_v = len(base)
+        for i in range(n_v):
+            a, b = base[i], base[(i + 1) % n_v]
+            ln = math.hypot(b[0] - a[0], b[1] - a[1])
+            if i == dense_edge and self.es_geom and ln > 1e-6:
+                st.extend((i, t) for t in self._notch_ts(rings, i, a, b, ln))
+                continue
+            n = max(1, int(math.ceil(ln / 10.0)))
+            for k in range(n):
+                st.append((i, k / float(n)))
+        return st
+
+    def _notch_ts(self, rings, i, a, b, ln):
+        """Edge parameters for the spillway side: fine (~1 ft) only across the notch and its side
+        slopes, exact breaks at the notch bottom / top corners, and 10 ft spacing elsewhere."""
+        c, d_e, n_e, B, m = self.es_geom
+        la = (a[0] - c[0]) * d_e[0] + (a[1] - c[1]) * d_e[1]
+        lb = (b[0] - c[0]) * d_e[0] + (b[1] - c[1]) * d_e[1]
+        if abs(lb - la) < 1e-9:
+            return [0.0]
+        zmax = max(max(q[2] for q in rg) for rg in rings)
+        if self.tin is not None:
+            zmax += 10.0
+        half_top = B / 2.0 + m * max(0.0, zmax - self.z_sp)
+        zone = half_top + 3.0
+
+        def t_of(lat):
+            return (lat - la) / (lb - la)
+        ts = set()
+        n = max(1, int(math.ceil(ln / 10.0)))
+        for k in range(n):
+            ts.add(k / float(n))
+        t0, t1 = sorted((t_of(-zone), t_of(zone)))
+        t0, t1 = max(0.0, t0), min(1.0, t1)
+        if t1 > t0:
+            nz = max(1, int(math.ceil((t1 - t0) * ln / 1.0)))
+            for k in range(nz + 1):
+                ts.add(t0 + (t1 - t0) * k / float(nz))
+        for lat in (-B / 2.0, B / 2.0):
+            ts.add(t_of(lat))
+        ts = sorted(t for t in ts if 0.0 <= t < 1.0)
+        out = []
+        for t in ts:
+            if not out or (t - out[-1]) * ln > 0.05:
+                out.append(t)
+        return out
+
+    def _daylight(self, prev, q):
+        """Re-intersect the outer slope segment prev->q with the TIN (exact catch line between corners)."""
+        dx, dy, dz = q[0] - prev[0], q[1] - prev[1], q[2] - prev[2]
+        if math.hypot(dx, dy) < 1e-6 or abs(dz) < 1e-4:
+            return q
+
+        def f(t):
+            return prev[2] + t * dz - self.zg(prev[0] + t * dx, prev[1] + t * dy)
+        f0 = f(0.0)
+        if (f0 > 0) != (dz < 0) or abs(f0) < 1e-9:
+            return (prev[0], prev[1], prev[2]) if abs(f0) < 1e-9 else q
+        hi = 1.0
+        while hi < 64.0 and (f(hi) > 0) == (f0 > 0):
+            hi *= 2.0
+        if (f(hi) > 0) == (f0 > 0):
+            return q
+        t = bisect(f, 0.0, hi)
+        return (prev[0] + t * dx, prev[1] + t * dy, prev[2] + t * dz)
+
+    def _sweep(self, part, rings, closed_profile, zfun, daylight=False):
+        stations = self._stations(rings, self.ea(self.edge_es) if self.es_geom else None)
+        grid = []
+        J0 = len(rings)
+        for (i, t) in stations:
+            col = []
+            for jj, ring in enumerate(rings):
+                q = lerp3(ring[i], ring[(i + 1) % len(ring)], t)
+                if daylight and self.tin is not None and jj == J0 - 1 and t > 0.0:
+                    pv = lerp3(rings[jj - 1][i], rings[jj - 1][(i + 1) % len(ring)], t)
+                    q = self._daylight(pv, q)
+                col.append((q[0], q[1], zfun(q)))
+            grid.append(col)
+        S, J = len(grid), len(rings)
+        jmax = J if closed_profile else J - 1
+        for s_ in range(S):
+            s2 = (s_ + 1) % S
+            for j in range(jmax):
+                j2 = (j + 1) % J
+                part.add([grid[s_][j], grid[s2][j], grid[s2][j2], grid[s_][j2]])
+        return grid, stations
+
+    def _build_grade(self, part, open_only=False):
+        def zf(q):
+            return min(q[2], self.z_ch(q[0], q[1]))
+        self._sweep(part, self.grade_rings, False, zf, daylight=True)
+        part.add(list(reversed(self.R0)))
+
+    def build_parts(self):
+        p = self.p
+        parts = []
+
+        def new(name, level, rgb, tr=0.0):
+            m = MeshPart(name, level, rgb, tr)
+            parts.append(m)
+            return m
+
+        # ---------------- proposed grade surface
+        grade = new("Proposed grade", "SWM-Proposed-Grade", (176, 150, 104), 0.0)
+        self._build_grade(grade)
+
+        # ---------------- embankment fill solid
+        if self.has_berm:
+            emb = new("Embankment", "SWM-Embankment", (104, 150, 72), 0.0)
+            inner = []
+            for ring in self.grade_rings[:self.n_interior]:
+                rr = []
+                for i in range(self.NV):
+                    q = ring[i]
+                    rr.append(self.rin_g[i] if q[2] < self.zg(q[0], q[1]) - 1e-6 else q)
+                inner.append(rr)
+            toe_fill = [self.toe[i] if self.fill_v[i] else self.crest_out[i] for i in range(self.NV)]
+            prof = [self.rin_g] + inner + [self.crest_out]
+            if self.ext_sp is not None:
+                prof.append(self.ext_sp)
+            prof.append(toe_fill)
+
+            def zf(q):
+                return max(min(q[2], self.z_ch(q[0], q[1])), min(q[2], self.zg(q[0], q[1])))
+            self._sweep(emb, prof, True, zf, daylight=True)
+
+            # ---------------- cutoff trench
+            if p["trench"]:
+                tr = new("Cutoff trench", "SWM-Cutoff-Trench", (140, 100, 60), 0.35)
+                cl = self.crest_cl
+                d, bw = p["trench_d"], p["trench_bw"]
+
+                def ring_off(off, dz):
+                    return offset_ring(cl, lambda i: (off, off),
+                                       lambda x, y, i: min(self.zg(x, y), self.z_top) - dz)
+                rings = [ring_off(-(bw / 2 + d), 0.0), ring_off(-bw / 2, d), ring_off(bw / 2, d), ring_off(bw / 2 + d, 0.0)]
+                self._sweep_plain(tr, rings, True)
+
+        # ---------------- riser (Std. SWM-1)
+        riser = new("Riser SWM-1", "SWM-Riser-SWM1", (190, 190, 186), 0.0)
+        t = p["riser_t"]
+        li, wi = p["riser_li"], p["riser_wi"]
+        xr = self.riser_x
+        lo, wo = li + 2 * t, wi + 2 * t
+        z0, z1 = p["inv_in"], p["z_riser"]
+        x0, x1 = xr - lo / 2, xr + lo / 2
+        y0, y1 = -wo / 2, wo / 2
+        riser.add_box(x0, x1, y0, y0 + t, z0, z1)
+        riser.add_box(x0, x1, y1 - t, y1, z0, z1)
+        riser.add_box(x0, x0 + t, y0 + t, y1 - t, z0, z1)
+        riser.add_box(x1 - t, x1, y0 + t, y1 - t, z0, z1)
+        bp = p["base_proj"]
+        riser.add_box(x0 - bp, x1 + bp, y0 - bp, y1 + bp, z0 - p["base_t"], z0)
+
+        # orifice marker on upstream face
+        orf = new("Orifices", "SWM-Orifice", (30, 30, 30), 0.0)
+        d_o = p["wq_orifice_in"] / 12.0
+        zc = self.r["orifice_inv"] + d_o / 2.0
+        add_cylinder(orf, (x0 - 0.05, 0.0, zc), (x0 + t + 0.05, 0.0, zc), d_o / 2.0, 16)
+
+        if p["trash_rack"]:
+            rack = new("Trash rack", "SWM-Trash-Rack", (70, 70, 74), 0.0)
+            bar = 0.08
+            k = 0
+            yy = y0
+            while yy <= y1 + 1e-6:                  # top grate bars
+                rack.add_box(x0, x1, yy - bar / 2, yy + bar / 2, z1, z1 + 0.25)
+                yy += 0.5
+                k += 1
+            rack.add_box(x0, x0 + bar, y0, y1, z1, z1 + 0.25)
+            rack.add_box(x1 - bar, x1, y0, y1, z1, z1 + 0.25)
+            hw = max(1.0, d_o + 1.0)                 # WQ orifice cage
+            zt = zc + hw
+            zb = max(self.r["orifice_inv"] - 0.25, z0)
+            yy = -hw
+            while yy <= hw + 1e-6:
+                rack.add_box(x0 - 1.0, x0 - 1.0 + bar, yy - bar / 2, yy + bar / 2, zb, zt)
+                yy += 0.25
+            rack.add_box(x0 - 1.0, x0, -hw, hw, zt, zt + bar)
+            for ys in (-hw, hw):
+                rack.add_box(x0 - 1.0, x0, ys - bar / 2, ys + bar / 2, zb, zt)
+
+        # ---------------- barrel (RCP)
+        pa = (self.x_start, 0.0, p["inv_in"] + self.D / 2.0)
+        pb = (self.x_end, 0.0, self.inv_out + self.D / 2.0)
+        u, v, w = pipe_frame(pa, pb)
+        Lp = v_len(v_sub(pb, pa))
+        rcp = new("RCP barrel", "SWM-Barrel-RCP", (214, 212, 204), 0.0)
+        ro = self.OD / 2.0
+        add_annular_tube(rcp, pa, u, v, w, Lp, self.D / 2.0, lambda th: ro, 24)
+
+        if p["cradle"]:
+            cr = new("Concrete cradle", "SWM-Cradle-SWMDR", (150, 150, 146), 0.0)
+            wc = ro + p["cradle_side"]
+            vb = -ro - p["cradle_base"]
+            nseg = 12
+            arc = [(ro * math.cos(math.pi + math.pi * k / nseg), ro * math.sin(math.pi + math.pi * k / nseg)) for k in range(nseg + 1)]
+            loop = [(wc, 0.0), (wc, vb), (-wc, vb), (-wc, 0.0)] + arc[:-1] + [(ro, 0.0)]
+            # loop order: right-top, right-bottom, left-bottom, left-top, arc from left (-ro,0) through bottom to right
+            caps = [[(wc, 0.0), (ro, 0.0), (ro, vb), (wc, vb)], [(-ro, 0.0), (-wc, 0.0), (-wc, vb), (-ro, vb)]]
+            for k in range(nseg):
+                a, b = arc[k], arc[k + 1]
+                caps.append([a, (a[0], vb), (b[0], vb), b])
+            cstart = v_add(pa, v_mul(w, (lo / 2 - li / 2)))          # from riser outer face
+            add_extruded_profile(cr, loop, caps, cstart, u, v, w, Lp - (lo / 2 - li / 2))
+
+        # ---------------- seepage control
+        if p["seepage"].startswith("Anti"):
+            sc = new("Anti-seep collars", "SWM-Seepage-Control", (205, 168, 92), 0.0)
+            n = self.r["n_collars"]
+            a_half = ro + p["collar_p"]
+            first = (x1 - self.x_start) + 2.0
+            span = max(min(self.r["Ls"], Lp - 4.0) - first, 0.0)
+            sp = span / max(n - 1, 1)
+            for k in range(n):
+                dist = first + (k * sp if n > 1 else span / 2.0)
+                dist = min(dist, Lp - p["collar_t"] - 1.0)
+                o = v_add(pa, v_mul(w, dist))
+                add_annular_tube(sc, o, u, v, w, p["collar_t"], ro,
+                                 lambda th: a_half / max(abs(math.cos(th)), abs(math.sin(th))), 24)
+        else:
+            sc = new("Filter diaphragm", "SWM-Seepage-Control", (226, 205, 150), 0.4)
+            xc = self.emid(self.crest_cl, 1)[0] + p["top_w"] / 2.0
+            dist = xc - self.x_start
+            o = v_add(pa, v_mul(w, dist))
+            half = 3.0 * self.OD
+            zb = o[2] - ro - 2.0
+            zt = min(o[2] + ro + 3.0 * self.OD, self.z_top - 2.0)
+            sc.add_box(o[0] - 1.5, o[0] + 1.5, -half, half, zb, zt)
+
+        # ---------------- riprap outlet protection (VESCH 3.18 min. tailwater)
+        if p["apron"]:
+            rp = new("Riprap", "SWM-Riprap", (120, 120, 118), 0.0)
+            Do = self.D
+            Q = max(self.r["Qp"], 1.0)
+            La = max(1.8 * Q / Do ** 1.5 + 7.0 * Do, 10.0)
+            self.r["apron_L"] = La
+            w1, w2 = 3.0 * Do, 3.0 * Do + La
+            xe = self.x_end
+            plan = [(xe, -w1 / 2), (xe + La, -w2 / 2), (xe + La, w2 / 2), (xe, w1 / 2)]
+            zt = self.inv_out
+            rp.add_plan_prism(plan, zt - p["apron_t"], zt)
+
+        # ---------------- emergency spillway lining + exit apron
+        if self.es_geom:
+            c, d_e, n_e, B, m = self.es_geom
+            lin_rgb = (108, 160, 80) if p["es_lining"].startswith("Veg") else ((125, 125, 122) if p["es_lining"].startswith("Rip") else (200, 200, 196))
+            es = new("Emergency spillway", "SWM-Emergency-Spillway", lin_rgb, 0.0)
+            # profile points across the embankment on the spillway side at lateral offsets -B/2..B/2
+            e = self.edge_es
+            rings = self.grade_rings
+            j0 = 0
+            for j, ring in enumerate(rings):
+                if ring[self.ea(e)][2] >= self.z_sp - 1e-6 or ring[self.eb(e)][2] >= self.z_sp - 1e-6:
+                    j0 = j
+                    break
+            # project each ring onto the channel centre line through c along n_e
+            def ring_pt(ring, lat):
+                a, b = ring[self.ea(e)], ring[self.eb(e)]
+                base = (c[0] + d_e[0] * lat, c[1] + d_e[1] * lat)
+                dirn = (b[0] - a[0], b[1] - a[1])
+                pnt = line_intersect_2d(base, (n_e[0], n_e[1]), (a[0], a[1]), dirn)
+                if pnt is None:
+                    return None
+                ln = math.hypot(dirn[0], dirn[1])
+                t = ((pnt[0] - a[0]) * dirn[0] + (pnt[1] - a[1]) * dirn[1]) / (ln * ln)
+                z = a[2] + (b[2] - a[2]) * t
+                return (pnt[0], pnt[1], min(z, self.z_ch(pnt[0], pnt[1])) + 0.05)
+            j_start = max(j0 - 1, 0)
+            lats = [-B / 2 + B * k / 6.0 for k in range(7)]
+            cols = [[ring_pt(rings[j], lt) for lt in lats] for j in range(j_start, len(rings))]
+            for a_ in range(len(cols) - 1):
+                for k in range(len(lats) - 1):
+                    q = [cols[a_][k], cols[a_][k + 1], cols[a_ + 1][k + 1], cols[a_ + 1][k]]
+                    if all(x is not None for x in q):
+                        es.add(q)
+            # exit apron beyond the toe
+            last = [cc for cc in cols[-1] if cc is not None]
+            if last and p["apron"]:
+                rp2 = [x for x in parts if x.level == "SWM-Riprap"]
+                rp2 = rp2[0] if rp2 else new("Riprap", "SWM-Riprap", (120, 120, 118), 0.0)
+                cen = last[len(last) // 2]
+                Lx = 10.0
+                pl = []
+                for (sl, sn) in ((-1, 0), (1, 0), (1, 1), (-1, 1)):
+                    pl.append((cen[0] + d_e[0] * sl * B / 2 + n_e[0] * sn * Lx,
+                               cen[1] + d_e[1] * sl * B / 2 + n_e[1] * sn * Lx))
+                ztop = cen[2] - 0.05
+                rp2.add_plan_prism(pl, ztop - p["apron_t"], ztop)
+
+        # ---------------- forebay berm
+        if p["forebay"]:
+            fbp = new("Forebay berm", "SWM-Forebay", (130, 128, 120), 0.0)
+            xf = self.r["fb_x"]
+            h = p["fb_berm_h"]
+            s = p["s_bot"] / 100.0
+            zf = self.z_out + s * (p["L"] / 2.0 - xf)
+            w_in = p["W"] * p["inlet_ratio"]
+            wf = w_in + (p["W"] - w_in) * ((xf + p["L"] / 2.0) / p["L"])
+            half = wf / 2.0 + p["m_in"] * h
+            cw, m = 2.0, 2.0
+            loop = [(-cw / 2 - m * h, 0.0), (cw / 2 + m * h, 0.0), (cw / 2, h), (-cw / 2, h)]
+            add_extruded_profile(fbp, loop, [loop], (xf, -half, zf), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0), 2 * half)
+
+        # ---------------- water surfaces
+        if p["water"]:
+            ws = []
+            if self.wet:
+                ws.append(("Permanent pool", "SWM-Water-PermanentPool", (38, 98, 160), 0.35, p["z_pool"]))
+            ws += [("WQ WSEL", "SWM-Water-WQ", (120, 200, 235), 0.55, p["z_wq"]),
+                   ("Design storm WSEL", "SWM-Water-Design", (70, 150, 220), 0.6, p["z_des"]),
+                   ("100-yr WSEL", "SWM-Water-Q100", (35, 95, 200), 0.65, p["z_100"])]
+            for (nm, lv, rgb, tr, z) in ws:
+                poly = self.water_poly(z)
+                if len(poly) >= 3:
+                    wp = new(nm, lv, rgb, tr)
+                    wp.elev = z
+                    wp.add(poly)
+
+        return [pt for pt in parts if pt.faces]
+
+    def _sweep_plain(self, part, rings, closed):
+        S = []
+        n_v = len(rings[0])
+        for i in range(n_v):
+            a, b = rings[0][i], rings[0][(i + 1) % n_v]
+            n = max(1, int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / 10.0)))
+            for k in range(n):
+                S.append((i, k / float(n)))
+        grid = [[lerp3(r_[i], r_[(i + 1) % n_v], t) for r_ in rings] for (i, t) in S]
+        J = len(rings)
+        for s_ in range(len(grid)):
+            s2 = (s_ + 1) % len(grid)
+            for j in range(J if closed else J - 1):
+                j2 = (j + 1) % J
+                part.add([grid[s_][j], grid[s2][j], grid[s2][j2], grid[s_][j2]])
+
+    def water_items(self):
+        """Per-level item values for the WQ / design / 100-yr water surfaces: each surface carries
+        only its own elevation and the calculations for that water surface."""
+        p, r = self.p, self.r
+        pool = p["z_pool"] if self.wet else self.z_out
+        out = {}
+        for lv, z, vol, extra in (
+                ("SWM-Water-WQ", p["z_wq"], r["V_wq"],
+                 {"Drawdown_hr": round(r["drawdown_hr"], 1), "WQOrifice_in": round(p["wq_orifice_in"], 2)}),
+                ("SWM-Water-Design", p["z_des"], r["V_des"], {}),
+                ("SWM-Water-Q100", p["z_100"], r["V_100"],
+                 {"Freeboard_ft": round(self.z_top - p["z_100"], 2), "TopOfEmbankment": round(self.z_top, 2)})):
+            a = self.area(z)
+            vals = {"Elevation": round(z, 2), "Depth_ft": round(z - pool, 2),
+                    "SurfaceArea_sf": round(a, 0), "SurfaceArea_ac": round(a / 43560.0, 3),
+                    "Volume_cf": round(vol, 0), "Volume_acft": round(vol / 43560.0, 3)}
+            vals.update(extra)
+            out[lv] = vals
+        if p["trench"]:
+            d, bw = float(p["trench_d"]), float(p["trench_bw"])
+            cl = self.crest_cl
+            n = len(cl)
+            length = sum(math.hypot(cl[(i + 1) % n][0] - cl[i][0], cl[(i + 1) % n][1] - cl[i][1]) for i in range(n))
+            zb = [min(self.zg(q[0], q[1]), self.z_top) - d for q in cl]
+            out["SWM-Cutoff-Trench"] = {
+                "Depth_ft": round(d, 2), "BottomWidth_ft": round(bw, 2), "TopWidth_ft": round(bw + 2 * d, 2),
+                "SideSlope": "1H:1V", "Length_ft": round(length, 1),
+                "BottomElev_min": round(min(zb), 2), "BottomElev_max": round(max(zb), 2),
+                "Excavation_cy": round((bw + d) * d * length / 27.0, 0), "MinDepthReq_ft": 4.0,
+                "DepthCheck": "PASS" if d >= 4.0 - 1e-6 else "WARN - less than 4 ft",
+                "VDOTReference": "VDOT Drainage Manual Ch. 11, Sec. 11.6.4"}
+        return out
+
+    def item_data(self, basin_id):
+        """Basin-wide values written to the 'SWM Basin Element' item type."""
+        p = self.p
+        return {"BasinID": basin_id, "BasinType": p["basin_type"],
+                "BasinFloor": self.z_out, "RiserCrest": p["z_riser"], "WQ_WSEL": p["z_wq"],
+                "Design_WSEL": p["z_des"], "Q100_WSEL": p["z_100"], "TopOfEmbankment": self.z_top,
+                "Storage100_cf": round(self.r["V_100"], 0),
+                "Barrel": '%d in. %s' % (int(round(p["barrel_d_in"])), p["pipe_mat"].split(" (")[0])}
+
+    # ------------------------------------------------------------ plan helpers
+    def section_profile(self):
+        """Centre-line section along local X (through riser and barrel)."""
+        pts_l, pts_r = [], []
+        rings = self.grade_rings
+        for j, ring in enumerate(rings):
+            r_ = self.emid(ring, 1)
+            l_ = self.emid(ring, 3)
+            if self.tin is not None and j == len(rings) - 1:
+                r_ = self._daylight(self.emid(rings[j - 1], 1), r_)
+                l_ = self._daylight(self.emid(rings[j - 1], 3), l_)
+            pts_r.append((r_[0], r_[2]))
+            pts_l.append((l_[0], l_[2]))
+        return list(reversed(pts_l)) + pts_r
+
+    # ------------------------------------------------------- proposed contours
+    def proposed_contours(self):
+        """Slice the finished-grade surface at the contour interval.
+        Returns [(z, is_major, [(x, y, z), ...]), ...] in local basin coordinates."""
+        p = self.p
+        iv = max(float(p["ct_int"]), 0.01)
+        maj = iv * max(int(p["ct_major"]), 1)
+        part = MeshPart("tmp", "", (0, 0, 0))
+        self._build_grade(part)
+        tris = []
+        for f in part.faces:
+            for k in range(1, len(f) - 1):
+                tris.append((f[0], f[k], f[k + 1]))
+        if not tris:
+            return []
+        return self._slice_tris(tris, iv, maj)
+
+    def existing_contours(self):
+        """Existing-ground contours inside the basin footprint (toe of the embankment / daylight
+        line), sampled from the ground TIN. Returns [(z, is_major, pts)] in local coordinates."""
+        p = self.p
+        iv = max(float(p["ct_int"]), 0.01)
+        maj = iv * max(int(p["ct_major"]), 1)
+        poly = [(q[0], q[1]) for q in self.toe]
+        if len(poly) < 3:
+            return []
+        xs, ys = [q[0] for q in poly], [q[1] for q in poly]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        step = max(1.0, max(x1 - x0, y1 - y0) / 120.0)
+        nx, ny = int(math.ceil((x1 - x0) / step)) + 1, int(math.ceil((y1 - y0) / step)) + 1
+        gx = [x0 + i * step for i in range(nx + 1)]
+        gy = [y0 + j * step for j in range(ny + 1)]
+        zz = {}
+
+        def P(i, j):
+            q = zz.get((i, j))
+            if q is None:
+                q = zz[(i, j)] = (gx[i], gy[j], self.zg(gx[i], gy[j]))
+            return q
+        tris = []
+        for i in range(nx):
+            for j in range(ny):
+                if not point_in_poly(gx[i] + step / 2, gy[j] + step / 2, poly):
+                    continue
+                a, b, c, d = P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1)
+                tris.append((a, b, c))
+                tris.append((a, c, d))
+        if not tris:
+            return []
+        return self._slice_tris(tris, iv, maj)
+
+    def _slice_tris(self, tris, iv, maj):
+        zs = [q[2] for t in tris for q in t]
+        k0, k1 = int(math.ceil(min(zs) / iv - 1e-9)), int(math.floor(max(zs) / iv + 1e-9))
+        if k1 - k0 > 1000:
+            return []
+        out = []
+        for k in range(k0, k1 + 1):
+            z = round(k * iv, 6)
+            ze = z + 1e-5      # avoid exact vertex hits (e.g. flat floors on a contour)
+            segs = []
+            for t in tris:
+                hit = []
+                for a, b in ((0, 1), (1, 2), (2, 0)):
+                    A, B = t[a], t[b]
+                    if (A[2] > ze) != (B[2] > ze):
+                        u = (ze - A[2]) / (B[2] - A[2])
+                        hit.append((A[0] + u * (B[0] - A[0]), A[1] + u * (B[1] - A[1]), z))
+                if len(hit) == 2 and math.hypot(hit[1][0] - hit[0][0], hit[1][1] - hit[0][1]) > 0.01:
+                    segs.append(hit)
+            is_major = abs(z / maj - round(z / maj)) < 1e-6
+            for pl in self._chain(segs):
+                if len(pl) >= 2 and sum(math.hypot(pl[i][0] - pl[i - 1][0], pl[i][1] - pl[i - 1][1])
+                                        for i in range(1, len(pl))) > 0.5:
+                    out.append((z, is_major, pl))
+        return out
+
+    @staticmethod
+    def _chain(segs, tol=0.005):
+        """Join 2-point segments into polylines by matching end points."""
+        def key(q):
+            return (int(round(q[0] / tol)), int(round(q[1] / tol)))
+        adj = {}
+        for i, s in enumerate(segs):
+            for e in (0, 1):
+                adj.setdefault(key(s[e]), []).append((i, e))
+        used = [False] * len(segs)
+
+        def extend(line):
+            while True:
+                kk = key(line[-1])
+                nxt = None
+                for (j, e) in adj.get(kk, ()):
+                    if not used[j]:
+                        nxt = (j, e)
+                        break
+                if nxt is None:
+                    return
+                j, e = nxt
+                used[j] = True
+                line.append(segs[j][1 - e])
+        lines = []
+        for i, s in enumerate(segs):
+            if used[i]:
+                continue
+            used[i] = True
+            line = [s[0], s[1]]
+            extend(line)
+            line.reverse()
+            extend(line)
+            lines.append(line)
+        # join pieces whose ends nearly touch (T-junctions between mesh patches)
+        merged = True
+        while merged and len(lines) > 1:
+            merged = False
+            for a in range(len(lines)):
+                for b in range(a + 1, len(lines)):
+                    la, lb = lines[a], lines[b]
+                    for ra, rb in ((False, False), (False, True), (True, False), (True, True)):
+                        A = la[::-1] if ra else la
+                        B = lb[::-1] if rb else lb
+                        if math.hypot(A[-1][0] - B[0][0], A[-1][1] - B[0][1]) < 0.05:
+                            lines[a] = A + B[1:]
+                            del lines[b]
+                            merged = True
+                            break
+                    if merged:
+                        break
+                if merged:
+                    break
+        return lines
+
+    def contour_annotation(self):
+        """Contour linework broken at label gaps, plus the labels.
+        Returns (lines, labels): lines = [(z, major, pts)], labels = [(x, y, z, angle_deg, text, major)]."""
+        p = self.p
+        cts = self.proposed_contours()
+        mode = p["ct_label"]
+        h = max(float(p["ct_text_h"]), 0.01)
+        spacing = max(float(p["ct_label_sp"]), 5.0)
+        iv = float(p["ct_int"])
+        dec = 0 if abs(iv - round(iv)) < 1e-9 else (1 if abs(iv * 10 - round(iv * 10)) < 1e-9 else 2)
+        lines, labels = [], []
+        for (z, major, pl) in cts:
+            want = mode.startswith("All") or (mode.startswith("Major") and major)
+            cum = [0.0]
+            for i in range(1, len(pl)):
+                cum.append(cum[-1] + math.hypot(pl[i][0] - pl[i - 1][0], pl[i][1] - pl[i - 1][1]))
+            L = cum[-1]
+            txt = "%.*f" % (dec, z)
+            gap = len(txt) * 0.8 * h + 1.0 * h
+            if not want or L < 2.5 * gap:
+                lines.append((z, major, pl))
+                continue
+            if L < spacing:
+                st = [L / 2.0]
+            else:
+                n = max(1, int(L // spacing))
+                st = [(k + 0.5) * L / n for k in range(n)]
+            cuts = []
+            for s in st:
+                a, b = s - gap / 2.0, s + gap / 2.0
+                pa, pb = self._at(pl, cum, a), self._at(pl, cum, b)
+                ang = math.degrees(math.atan2(pb[1] - pa[1], pb[0] - pa[0]))
+                if ang > 90.0:
+                    ang -= 180.0
+                elif ang <= -90.0:
+                    ang += 180.0
+                c = self._at(pl, cum, s)
+                labels.append((c[0], c[1], z, ang, txt, major))
+                cuts.append((a, b))
+            s0 = 0.0
+            for (a, b) in cuts:
+                piece = self._sub(pl, cum, s0, a)
+                if len(piece) >= 2:
+                    lines.append((z, major, piece))
+                s0 = b
+            piece = self._sub(pl, cum, s0, L)
+            if len(piece) >= 2:
+                lines.append((z, major, piece))
+        return lines, labels
+
+    @staticmethod
+    def _at(pl, cum, s):
+        s = min(max(s, 0.0), cum[-1])
+        for i in range(1, len(pl)):
+            if cum[i] >= s - 1e-12:
+                seg = cum[i] - cum[i - 1]
+                t = (s - cum[i - 1]) / seg if seg > 1e-12 else 0.0
+                return lerp3(pl[i - 1], pl[i], t)
+        return pl[-1]
+
+    @classmethod
+    def _sub(cls, pl, cum, a, b):
+        if b - a < 1e-6:
+            return []
+        out = [cls._at(pl, cum, a)]
+        out += [pl[i] for i in range(len(pl)) if a < cum[i] < b]
+        out.append(cls._at(pl, cum, b))
+        return out
+
+    def summary_rows(self):
+        p, r = self.p, self.r
+        rows = [
+            ("Existing ground", ("Contour TIN (%d pts)" % self.tin.n_pts) if self.tin is not None
+             else "Planar El. %.2f" % p["z_eg"]),
+            ("Top of embankment", "%.2f" % self.z_top),
+            ("Required freeboard", "%.1f ft" % r["fb_req"]),
+            ("100-yr WSEL", "%.2f" % p["z_100"]),
+            ("Auxiliary spillway crest", ("%.2f" % self.z_sp) if self.z_sp is not None else "none"),
+            ("Auxiliary spillway width", ("%.1f ft (req. %.1f)" % (r["es_B"], r["es_L_req"])) if self.z_sp is not None else "-"),
+            ("Riser crest (SWM-1)", "%.2f" % p["z_riser"]),
+            ("Riser inside", "%.1f x %.1f ft, wall %.2f ft" % (p["riser_li"], p["riser_wi"], p["riser_t"])),
+            ("Barrel", "%d in. RCP, wall %.2f in., L = %.1f ft @ %.2f%%" % (p["barrel_d_in"], self.tw * 12, r["barrel_L"], p["barrel_s"])),
+            ("Barrel inverts", "in %.2f / out %.2f" % (p["inv_in"], self.inv_out)),
+            ("Principal capacity @Q100", "%.1f cfs" % r["Qp"]),
+            ("Embankment height", "%.1f ft" % r.get("dam_H", 0.0)),
+            ("Corner radius", ("floor %.1f ft / top inside %.1f ft / crest outside %.1f ft" %
+                               (r["corner_r"], r["corner_r"] + p["m_in"] * (self.z_top - self.z_out),
+                                r["corner_r"] + p["m_in"] * (self.z_top - self.z_out) + p["top_w"]))
+             if r["corner_r"] > 0 else "sharp (0)"),
+            ("WQ volume", "%.0f cf" % r["V_wq"]),
+            ("Design-storm volume", "%.0f cf" % r["V_des"]),
+            ("100-yr volume", "%.0f cf (%.2f ac-ft)" % (r["V_100"], r["V_100"] / 43560.0)),
+            ("WQ drawdown", "%.1f hr" % r["drawdown_hr"]),
+            ("Excavation (cut)", "%.0f CY" % r["cut_cy"]),
+            ("Embankment (fill)", "%.0f CY" % r["fill_cy"]),
+        ]
+        if p["seepage"].startswith("Anti"):
+            rows.append(("Anti-seep collars", "%d @ %.1f ft projection" % (r["n_collars"], p["collar_p"])))
+        if p["forebay"]:
+            rows.append(("Forebay", "%.0f ft long, %.0f cf" % (r["fb_L"], r["fb_V"])))
+        if "apron_L" in r:
+            rows.append(("Outlet riprap apron", "La = %.1f ft" % r["apron_L"]))
+        return rows
+
+
+# ==========================================================================
+#  Calculation table (drawn as filled shapes + lines + text, not a native
+#  TextTable - native TextTables have crashed MicroStation 2026 from Python)
+#  Layout units are multiples of the table text height; x right, y DOWN.
+# ==========================================================================
+TBL_LEVEL = "SWM-Calc-Table"
+TBL = {
+    "navy": (0, 56, 101), "accent": (232, 119, 34), "ink": (31, 35, 40), "muted": (87, 96, 106),
+    "faint": (125, 135, 146), "rule": (216, 222, 229), "edge": (176, 188, 202), "band": (229, 237, 246),
+    "head": (242, 245, 249), "zebra": (248, 250, 252), "white": (255, 255, 255), "sub": (196, 218, 238),
+    "tile": (244, 247, 251), "text": (0, 0, 0),
+}
+TBL_STATUS = {PASS: (26, 127, 55), WARN: (181, 118, 0), FAIL: (207, 34, 46), INFO: (9, 105, 218)}
+TBL_CW = 0.66          # average character width / text height (TrueType, conservative)
+
+
+def tbl_wrap(txt, width, size):
+    maxch = max(4, int(width / (TBL_CW * size)))
+    lines, cur = [], ""
+    for w in str(txt).split():
+        while len(w) > maxch:
+            if cur:
+                lines.append(cur)
+                cur = ""
+            lines.append(w[:maxch])
+            w = w[maxch:]
+        if not cur:
+            cur = w
+        elif len(cur) + 1 + len(w) <= maxch:
+            cur += " " + w
+        else:
+            lines.append(cur)
+            cur = w
+    if cur or not lines:
+        lines.append(cur)
+    return lines
+
+
+class TableLayout(object):
+    """Collects table primitives: rect (filled/outlined, optional round corners), line, text."""
+
+    def __init__(self):
+        self.rects, self.lines, self.texts = [], [], []
+
+    def rect(self, x0, y0, x1, y1, fill=None, edge=None, r=0.0, layer=0):
+        self.rects.append((layer, len(self.rects), x0, y0, x1, y1, fill, edge, r))
+
+    def line(self, x0, y0, x1, y1, rgb, weight=0):
+        self.lines.append((x0, y0, x1, y1, rgb, weight))
+
+    def text(self, x, y, s, size, rgb, just="L", bold=False):
+        if str(s).strip():
+            self.texts.append((x, y, str(s), size, rgb, just, bold))
+
+    def prims(self):
+        out = [("rect",) + r[2:] for r in sorted(self.rects, key=lambda r: (r[0], r[1]))]
+        out += [("line",) + l for l in self.lines]
+        out += [("text",) + t for t in self.texts]
+        return out
+
+
+def round_rect_pts(x0, y0, x1, y1, r, nseg=5):
+    r = max(0.0, min(r, 0.5 * (x1 - x0), 0.5 * (y1 - y0)))
+    if r <= 1e-9:
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    pts = []
+    for (cx, cy, a0) in ((x1 - r, y0 + r, -90.0), (x1 - r, y1 - r, 0.0), (x0 + r, y1 - r, 90.0), (x0 + r, y0 + r, 180.0)):
+        for i in range(nseg + 1):
+            a = math.radians(a0 + 90.0 * i / nseg)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    pts.append(pts[0])
+    return pts
+
+
+def _short_ref(ref):
+    return str(ref).replace(REF_MANUAL + " ", "DM ").replace(REF_MANUAL, "DM")
+
+
+def calc_table_layout(d, basin_id=None, placed=None):
+    """Modern calculation sheet for one basin. Returns (prims, width, height) in text-height units."""
+    p, r = d.p, d.r
+    L = TableLayout()
+    M, GAP, BODY = 1.5, 2.0, 0.9
+    show_chk = bool(p.get("tbl_checks", True))
+    show_ss = bool(p.get("tbl_storage", True))
+    LW, RW = 46.0, 74.0
+    W = M + LW + ((GAP + RW) if show_chk else 0.0) + M
+    basin_id = basin_id or "SWM basin"
+    placed = placed or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    # ---- banner
+    BH = 5.4
+    L.rect(0, 0, W, BH, TBL["navy"], None, 1.2, 1)
+    L.rect(0, BH * 0.5, W, BH, TBL["navy"], None, 0.0, 1)
+    L.rect(0, BH, W, BH + 0.35, TBL["accent"], None, 0.0, 1)
+    L.text(M, 1.95, "VDOT PERMANENT SWM BASIN \u2014 DESIGN CALCULATIONS", 1.5, TBL["white"], "L", True)
+    L.text(M, 4.0, "%s  \u00B7  %s  \u00B7  %s" % (basin_id, p["basin_type"], REF_MANUAL), 0.85, TBL["sub"])
+    cnt = [(s, sum(1 for c in d.checks if c[0] == s)) for s in (PASS, WARN, FAIL, INFO)]
+    xr = W - M
+    for (s, n) in reversed(cnt):
+        lab = "%d %s" % (n, s)
+        cw = len(lab) * TBL_CW * 0.85 + 1.8
+        L.rect(xr - cw, 1.85, xr, 3.55, TBL_STATUS[s], None, 0.85, 2)
+        L.text(xr - cw / 2.0, 2.7, lab, 0.85, TBL["white"], "C", True)
+        xr -= cw + 0.6
+
+    # ---- key-metric tiles
+    fb = d.z_top - p["z_100"]
+    tiles = [("TOP OF EMBANKMENT", "El. %.2f" % d.z_top),
+             ("100-YR WSEL", "El. %.2f" % p["z_100"]),
+             ("FREEBOARD", "%.2f ft" % fb),
+             ("100-YR STORAGE", "%.2f ac-ft" % (r["V_100"] / 43560.0)),
+             ("WQ DRAWDOWN", "%.1f hr" % r["drawdown_hr"]),
+             ("CUT / FILL", "%.0f / %.0f CY" % (r["cut_cy"], r["fill_cy"]))]
+    if not show_chk:
+        tiles = [tiles[0], tiles[2], tiles[3]]
+    TG, TH = 1.0, 4.4
+    ty = BH + 0.35 + 1.3
+    tw = (W - 2 * M - TG * (len(tiles) - 1)) / len(tiles)
+    for i, (cap, val) in enumerate(tiles):
+        x = M + i * (tw + TG)
+        L.rect(x, ty, x + tw, ty + TH, TBL["tile"], TBL["rule"], 0.7, 1)
+        L.rect(x, ty + 0.9, x + 0.3, ty + TH - 0.9, TBL["accent"] if cap == "FREEBOARD" else TBL["navy"], None, 0.0, 2)
+        L.text(x + 1.1, ty + 1.3, cap, 0.72, TBL["text"], "L", True)
+        L.text(x + 1.1, ty + 3.05, val, 1.4, TBL["text"], "L", True)
+    y_sec = ty + TH + 1.6
+
+    def section(x, y, w, title, cols, rows):
+        L.rect(x, y, x + w, y + 2.0, TBL["band"], None, 0.0, 1)
+        L.rect(x, y, x + 0.35, y + 2.0, TBL["navy"], None, 0.0, 2)
+        L.text(x + 1.1, y + 1.0, title.upper(), 1.0, TBL["text"], "L", True)
+        y += 2.0
+        L.rect(x, y, x + w, y + 1.8, TBL["head"], None, 0.0, 1)
+        cx = x
+        for (hd, cw, al, st) in cols:
+            tx = cx + 0.8 if al == "L" else (cx + cw - 0.8 if al == "R" else cx + cw / 2.0)
+            L.text(tx, y + 0.9, hd.upper(), 0.72, TBL["text"], al, True)
+            cx += cw
+        y += 1.8
+        L.line(x, y, x + w, y, TBL["edge"], 1)
+        for ri, row in enumerate(rows):
+            cells = []
+            for (cell, (hd, cw, al, st)) in zip(row, cols):
+                sz = 0.8 if st == "ref" else BODY
+                cells.append([cell] if st == "pill" else tbl_wrap(cell, cw - 1.6, sz))
+            n = max(len(c) for c in cells)
+            rh = 1.8 + (n - 1) * 1.3
+            if ri % 2 == 1:
+                L.rect(x, y, x + w, y + rh, TBL["zebra"], None, 0.0, 1)
+            cx = x
+            for (lines, (hd, cw, al, st)) in zip(cells, cols):
+                if st == "pill":
+                    s = lines[0]
+                    L.rect(cx + 0.7, y + rh / 2.0 - 0.62, cx + cw - 0.7, y + rh / 2.0 + 0.62, TBL_STATUS[s], None, 0.62, 2)
+                    L.text(cx + cw / 2.0, y + rh / 2.0, s, 0.72, TBL["white"], "C", True)
+                else:
+                    col = TBL["text"]
+                    sz = 0.8 if st == "ref" else BODY
+                    tx = cx + 0.8 if al == "L" else (cx + cw - 0.8 if al == "R" else cx + cw / 2.0)
+                    for li, t in enumerate(lines):
+                        L.text(tx, y + 0.9 + li * 1.3, t, sz, col, al, st in ("bold", "key"))
+                cx += cw
+            y += rh
+            L.line(x, y, x + w, y, TBL["rule"], 0)
+        return y
+
+    # ---- left column: summary + stage-storage
+    x_l = M
+    yl = section(x_l, y_sec, LW, "Design summary",
+                 [("Parameter", 16.0, "L", "label"), ("Value", 30.0, "L", "key")], d.summary_rows())
+    if show_ss:
+        ss = r["stage_storage"]
+        marks = {}
+        for (nm, z) in (("WQ", p["z_wq"]), ("Design", p["z_des"]), ("Q100", p["z_100"]), ("Top", d.z_top)):
+            if ss:
+                j = min(range(len(ss)), key=lambda i: abs(ss[i][0] - z))
+                if abs(ss[j][0] - z) < 0.26:
+                    marks.setdefault(j, []).append(nm)
+        rows = [("%.2f%s" % (z, ("  (%s)" % "/".join(marks[i])) if i in marks else ""), "%.0f" % a, "%.0f" % v, "%.3f" % (v / 43560.0))
+                for i, (z, a, v) in enumerate(ss)]
+        yl = section(x_l, yl + 1.6, LW, "Stage \u2013 storage",
+                     [("Elevation (ft)", 14.5, "L", "value"), ("Area (sf)", 10.0, "R", "value"),
+                      ("Storage (cf)", 11.0, "R", "value"), ("Storage (ac-ft)", 10.5, "R", "value")], rows)
+    yr = yl
+    # ---- right column: compliance checks
+    if show_chk:
+        order = {FAIL: 0, WARN: 1, PASS: 2, INFO: 3}
+        rows = [(s, t, de, _short_ref(rf)) for (s, t, de, rf) in sorted(d.checks, key=lambda c: order[c[0]])]
+        yr = section(M + LW + GAP, y_sec, RW, "VDOT compliance checks",
+                     [("Status", 6.5, "C", "pill"), ("Criterion", 17.0, "L", "bold"),
+                      ("Result", 36.5, "L", "value"), ("Reference", 14.0, "L", "ref")], rows)
+    # ---- footer
+    y = max(yl, yr) + 1.4
+    L.line(M, y, W - M, y, TBL["rule"], 0)
+    y += 1.3
+    foot = ["Concept-level design aid. Final design requires reservoir routing, seepage / slope-stability analysis, "
+            "structural design and approval by VDOT / DEQ.",
+            "DM = %s.  Elevations in ft; volumes in cf unless noted." % REF_MANUAL,
+            "Created by %s  \u00B7  Build %s  \u00B7  Placed %s" % (APP_AUTHOR, BUILD_DATE, placed)]
+    for i, f in enumerate(foot):
+        for t in tbl_wrap(f, W - 2 * M, 0.75):
+            L.text(M, y, t, 0.75, TBL["text"], "L", i == 2)
+            y += 1.15
+    H = y + M - 0.5
+    L.rect(0, 0, W, H, TBL["white"], TBL["edge"], 1.2, 0)
+    return L.prims(), W, H
+
+
+# ==========================================================================
+#  MicroStation writer
+# ==========================================================================
+def part_plan_area(part):
+    """Plan (XY-projected) area of a part in sq ft: a flat surface gives its own area; a closed
+    solid gives its footprint (the larger of the up- and down-facing projected areas)."""
+    up = dn = 0.0
+    for f in part.faces:
+        s = 0.0
+        n = len(f)
+        for i in range(n):
+            x1, y1 = f[i][0], f[i][1]
+            x2, y2 = f[(i + 1) % n][0], f[(i + 1) % n][1]
+            s += x1 * y2 - x2 * y1
+        if s > 0:
+            up += s / 2.0
+        else:
+            dn -= s / 2.0
+    return max(up, dn)
+
+
+class MstnWriter(object):
+    def __init__(self, unit_name):
+        self.modelRef = ISessionMgr.GetActiveDgnModelRef()
+        self.model = self.modelRef.GetDgnModel()
+        self.dgnFile = ISessionMgr.GetActiveDgnFile()
+        if not self.model.Is3d():
+            raise RuntimeError("The active model is 2D. Open or create a 3D design model.")
+        info = self.model.GetModelInfo()
+        ft_m = 1200.0 / 3937.0 if unit_name.startswith("US") else 0.3048
+        self.k = info.GetUorPerMeter() * ft_m
+        try:
+            self.go = info.GetGlobalOrigin()
+        except Exception:
+            self.go = DPoint3d(0.0, 0.0, 0.0)
+        self._levels = {}
+        self._colors = {}
+        self._itypes = {}
+        self._ilib = None           # keep the library alive: the ItemType object is owned by it
+        self._ilibs = []
+        self.water_data = None      # level -> values for the water-surface item types
+        self.item_data = None       # dict of basin-wide values; None = do not attach item types
+        self.item_errors = 0
+        self.item_ok = 0
+
+    def level_id(self, name):
+        """HYD_SWM level id: file level, else copied from an attached level library (VDOT dgnlib),
+        else created with the matrix ByLevel color / weight / solid style."""
+        name = phys_level(name)
+        if name in self._levels:
+            return self._levels[name]
+        lc = self.dgnFile.GetLevelCache()
+        lh = lc.GetLevelByName(name)
+        if not lh.IsValid():
+            src = None
+            try:
+                src = lc.GetLevelByName(name, True)
+            except Exception:
+                src = None
+            if src is not None and src.IsValid():
+                try:
+                    lh = lc.CopyLevel(src, True)
+                    lc.Write()
+                    lh = lc.GetLevelByName(name)
+                except Exception:
+                    lh = lc.GetLevelByName(name)
+            if not lh.IsValid():
+                lh = lc.CreateLevel(name, LEVEL_NULL_CODE, LEVEL_NULL_ID)
+                spec = SWM_LEVELS.get(name)
+                if spec is not None:
+                    try:
+                        elh = EditLevelHandle(lh)
+                        elh.SetByLevelColor(LevelDefinitionColor(self.color(spec[0]), self.dgnFile))
+                        elh.SetByLevelWeight(spec[1])
+                        try:
+                            elh.SetDescription(spec[2])
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+                lc.Write()
+                lh = lc.GetLevelByName(name)
+        lid = lh.GetLevelId()
+        self._levels[name] = lid
+        return lid
+
+    @staticmethod
+    def by_level(setter):
+        setter.SetColor(COLOR_BYLEVEL)
+        setter.SetWeight(WEIGHT_BYLEVEL)
+        try:
+            setter.SetLinestyle(STYLE_BYLEVEL, None)
+        except Exception:
+            pass
+
+    def item_type(self, tname=ITEM_TYPE, props=ITEM_PROPS):
+        """Find or create the 'VDOT SWM Basin' item type library and the named item type."""
+        if tname in self._itypes:
+            return self._itypes[tname]
+        lib = ItemTypeLibrary.FindByName(ITEM_LIB, self.dgnFile)
+        if lib is None:
+            lib = ItemTypeLibrary(ITEM_LIB, self.dgnFile, False)
+        it = lib.GetItemTypeByName(tname)
+        if it is None:
+            it = lib.AddItemType(tname, False)
+        changed = False
+        for (nm, kind) in props:
+            if it.GetPropertyByName(nm) is None:
+                pr = it.AddProperty(nm, False)
+                pr.SetType(CustomProperty.Type1.eDouble if kind == "d" else CustomProperty.Type1.eString)
+                changed = True
+        if changed:
+            lib.Write()
+            lib = ItemTypeLibrary.FindByName(ITEM_LIB, self.dgnFile)
+            it = lib.GetItemTypeByName(tname) if lib is not None else None
+            # earlier ItemType handles belong to the replaced library object
+            self._itypes = {}
+        if it is None:
+            raise RuntimeError("item type library could not be created")
+        # The ItemType is owned by the library; holding only the ItemType lets the library be
+        # freed and the next ApplyCustomItem dereferences freed memory (MicroStation crash).
+        self._ilib = lib
+        self._ilibs.append(lib)
+        self._itypes[tname] = it
+        return it
+
+    def attach_water_item(self, eeh, level):
+        """Water-surface / trench item: only that element's own values."""
+        tname, props = WATER_ITEM_TYPES[level]
+        self.attach_typed(eeh, tname, props, (self.water_data or {}).get(level))
+
+    def attach_typed(self, eeh, tname, props, vals):
+        if self.item_data is None or vals is None or self.item_errors >= 25:
+            return
+        try:
+            inst = CustomItemHost(eeh, False).ApplyCustomItem(self.item_type(tname, props))
+            if inst is None:
+                raise RuntimeError("ApplyCustomItem returned None")
+            for (nm, kind) in props:
+                if nm in vals:
+                    inst.SetValue(nm, ECValue(float(vals[nm]) if kind == "d" else str(vals[nm])))
+            inst.WriteChanges()
+            self.item_ok += 1
+        except Exception:
+            self.item_errors += 1
+
+    def attach_item(self, eeh, component, level, elev=None, extra=None):
+        """Attach the item type to an element that is already in the model."""
+        if self.item_data is None or self.item_errors >= 25:
+            return
+        try:
+            itype = self.item_type()
+            host = CustomItemHost(eeh, False)
+            inst = host.ApplyCustomItem(itype)
+            if inst is None:
+                raise RuntimeError("ApplyCustomItem returned None")
+            vals = dict(self.item_data)
+            vals.update({"Component": component, "Level": level,
+                         "VDOTReference": LEVEL_REFS.get(level, "VDOT Drainage Manual Ch. 11")})
+            if elev is not None:
+                vals["Elevation"] = round(float(elev), 3)
+            if extra:
+                vals.update(extra)
+            for (nm, kind) in ITEM_PROPS:
+                if nm in vals:
+                    inst.SetValue(nm, ECValue(float(vals[nm]) if kind == "d" else str(vals[nm])))
+            inst.WriteChanges()
+            self.item_ok += 1
+        except Exception:
+            self.item_errors += 1
+
+    def set_levels_display(self, names, on):
+        """Global level display on/off for the named levels (if they exist in the file)."""
+        lc = self.dgnFile.GetLevelCache()
+        n = 0
+        for nm in names:
+            lh = lc.GetLevelByName(nm)
+            if lh.IsValid():
+                elh = EditLevelHandle(lh)
+                elh.SetDisplay(bool(on))
+                n += 1
+        if n:
+            lc.Write()
+        return n
+
+    def color(self, rgb):
+        if rgb not in self._colors:
+            self._colors[rgb] = DgnColorMap.CreateElementColor(IntColorDef(rgb[0], rgb[1], rgb[2]), None, None, self.dgnFile)
+        return self._colors[rgb]
+
+    def write(self, parts, x0, y0, rot_deg, gg):
+        c, s = math.cos(math.radians(rot_deg)), math.sin(math.radians(rot_deg))
+        k, go = self.k, self.go
+        ids = []
+
+        def to_uor(q):
+            X = x0 + q[0] * c - q[1] * s
+            Y = y0 + q[0] * s + q[1] * c
+            return DPoint3d(X * k + go.x, Y * k + go.y, q[2] * k + go.z)
+
+        for part in parts:
+            pf = PolyfaceHeader.CreateVariableSizeIndexed()
+            for f in part.faces:
+                pf.AddPolygon([to_uor(q) for q in f])
+            try:
+                pf.Compress()
+            except Exception:
+                pass
+            eeh = EditElementHandle()
+            st = MeshHeaderHandler.CreateMeshElement(eeh, None, pf, True, self.modelRef)
+            if st != BentleyStatus.eSUCCESS:
+                raise RuntimeError("Mesh creation failed for '%s'" % part.name)
+            setter = ElementPropertiesSetter()
+            setter.SetLevel(self.level_id(part.level))
+            self.by_level(setter)
+            if part.transparency > 0:
+                setter.SetTransparency(part.transparency)
+            setter.Apply(eeh)
+            try:
+                ElementPropertiesSetter.SetGraphicGroup(eeh, gg)
+            except Exception:
+                pass
+            eeh.AddToModel()
+            ids.append(eeh.GetElementId())
+            if part.level in WATER_ITEM_TYPES:
+                self.attach_water_item(eeh, part.level)
+            elif phys_level(part.level) in LEVELS_OFF:
+                a = part_plan_area(part)
+                self.attach_item(eeh, part.name, phys_level(part.level), part.elev,
+                                 {"Area_sf": round(a, 1), "Area_ac": round(a / 43560.0, 4)})
+        return ids
+
+    def write_contours(self, lines, labels, x0, y0, rot_deg, gg, text_h, level_key=None):
+        """Contours as 3D line strings + elevation text (design-file feet in, UORs out).
+        level_key: put every line on that component level (e.g. existing ground) instead of
+        the proposed major / minor contour levels."""
+        c, s = math.cos(math.radians(rot_deg)), math.sin(math.radians(rot_deg))
+        k, go = self.k, self.go
+        ids = []
+
+        def to_uor(q):
+            X = x0 + q[0] * c - q[1] * s
+            Y = y0 + q[0] * s + q[1] * c
+            return DPoint3d(X * k + go.x, Y * k + go.y, q[2] * k + go.z)
+
+        def finish(eeh, level, comp, elev, tag=False):
+            setter = ElementPropertiesSetter()
+            setter.SetLevel(self.level_id(level))
+            self.by_level(setter)
+            setter.Apply(eeh)
+            try:
+                ElementPropertiesSetter.SetGraphicGroup(eeh, gg)
+            except Exception:
+                pass
+            eeh.AddToModel()
+            ids.append(eeh.GetElementId())
+            if tag:
+                self.attach_typed(eeh, CONTOUR_ITEM_TYPE, [("Elevation", "d")], {"Elevation": round(float(elev), 2)})
+
+        is3d = self.model.Is3d()
+        for (z, major, pts) in lines:
+            lev = level_key or ("SWM-Contour-Major" if major else "SWM-Contour-Minor")
+            kind = "existing" if level_key else ("major" if major else "minor")
+            for i0 in range(0, len(pts) - 1, 4000):      # line strings hold max 5000 vertices
+                chunk = pts[i0:i0 + 4001]
+                if len(chunk) < 2:
+                    continue
+                arr = DPoint3dArray()
+                for q in chunk:
+                    arr.append(to_uor(q))
+                eeh = EditElementHandle()
+                if LineStringHandler.CreateLineStringElement(eeh, None, arr, is3d, self.modelRef) == BentleyStatus.eSUCCESS:
+                    finish(eeh, lev, "Contour (%s)" % kind, z, tag=True)
+        if labels:
+            dm = self.model
+            font = DgnFontManager.GetDefaultTrueTypeFont()
+            th = text_h * k
+            for (x, y, z, ang, txt, major) in labels:
+                tbp = TextBlockProperties.Create(dm)
+                pp = ParagraphProperties.Create(dm)
+                pp.SetJustification(TextElementJustification.eCenterMiddle)
+                rp = RunProperties.Create(font, DPoint2d(th, th), dm)
+                tb = TextBlock(tbp, pp, rp, dm)
+                tb.AppendText(txt)
+                tb.SetUserOrigin(to_uor((x, y, z)))
+                tb.SetOrientation(RotMatrix.FromAxisAndRotationAngle(2, math.radians(ang + rot_deg)))
+                tb.PerformLayout()
+                eeh = EditElementHandle()
+                if TextHandlerBase.CreateElement(eeh, None, tb) == TextBlockToElementResult.eTEXTBLOCK_TO_ELEMENT_RESULT_Success:
+                    finish(eeh, "SWM-Contour-Text", "Contour label", z)
+        return ids
+
+    def write_table(self, prims, X0, Y0, Z0, h, gg):
+        """Draw a calc table (layout units x h ft) with its top-left corner at design-file feet X0,Y0,Z0."""
+        k, go = self.k, self.go
+        is3d = self.model.Is3d()
+        lid = self.level_id(TBL_LEVEL)
+        ids = []
+
+        def P(u, v, dz=0.0):
+            return DPoint3d((X0 + u * h) * k + go.x, (Y0 - v * h) * k + go.y, (Z0 + dz) * k + go.z)
+
+        def finish(eeh, rgb, weight=0, comp="Calc table"):
+            setter = ElementPropertiesSetter()
+            setter.SetLevel(lid)
+            setter.SetColor(self.color(rgb))
+            setter.SetWeight(weight)
+            setter.Apply(eeh)
+            try:
+                ElementPropertiesSetter.SetGraphicGroup(eeh, gg)
+            except Exception:
+                pass
+            eeh.AddToModel()
+            ids.append(eeh.GetElementId())
+
+        lift = 0.002 * h
+        font = DgnFontManager.GetDefaultTrueTypeFont()
+        just = {"L": TextElementJustification.eLeftMiddle, "C": TextElementJustification.eCenterMiddle,
+                "R": TextElementJustification.eRightMiddle}
+        for pr in prims:
+            if pr[0] == "rect":
+                (x0, y0, x1, y1, fill, edge, rad) = pr[1:]
+                arr = DPoint3dArray()
+                for (u, v) in round_rect_pts(x0, y0, x1, y1, rad):
+                    arr.append(P(u, v))
+                eeh = EditElementHandle()
+                if ShapeHandler.CreateShapeElement(eeh, None, arr, is3d, self.modelRef) != BentleyStatus.eSUCCESS:
+                    continue
+                if fill is not None:
+                    try:
+                        eeh.GetHandler().AddSolidFill(eeh, self.color(fill), True)
+                    except Exception:
+                        pass
+                finish(eeh, edge if edge is not None else (fill or TBL["edge"]), 0,
+                       "Calc table - cell fill" if fill is not None else "Calc table - frame")
+            elif pr[0] == "line":
+                (x0, y0, x1, y1, rgb, wt) = pr[1:]
+                arr = DPoint3dArray()
+                arr.append(P(x0, y0, lift))
+                arr.append(P(x1, y1, lift))
+                eeh = EditElementHandle()
+                if LineStringHandler.CreateLineStringElement(eeh, None, arr, is3d, self.modelRef) == BentleyStatus.eSUCCESS:
+                    finish(eeh, rgb, wt, "Calc table - grid line")
+            else:
+                (x, y, txt, size, rgb, jt, bold) = pr[1:]
+                th = size * h * k
+                tbp = TextBlockProperties.Create(self.model)
+                pp = ParagraphProperties.Create(self.model)
+                pp.SetJustification(just[jt])
+                rp = RunProperties.Create(font, DPoint2d(th, th), self.model)
+                rp.SetColor(self.color(rgb))
+                if bold:
+                    try:
+                        rp.SetIsBold(True)
+                    except Exception:
+                        pass
+                tb = TextBlock(tbp, pp, rp, self.model)
+                tb.AppendText(txt)
+                tb.SetUserOrigin(P(x, y, 2 * lift))
+                tb.PerformLayout()
+                eeh = EditElementHandle()
+                if TextHandlerBase.CreateElement(eeh, None, tb) == TextBlockToElementResult.eTEXTBLOCK_TO_ELEMENT_RESULT_Success:
+                    finish(eeh, rgb, 0, "Calc table - text")
+        return ids
+
+    def delete(self, ids):
+        n = 0
+        for eid in ids:
+            try:
+                ref = self.model.FindElementByID(eid)
+                if ref is None:
+                    continue
+                EditElementHandle(ref, self.modelRef).DeleteFromModel()
+                n += 1
+            except Exception:
+                pass
+        return n
+
+
+# ==========================================================================
+#  Contour / AOI shape reading from the design file (and its references)
+# ==========================================================================
+class MstnGround(object):
+    """Reads an AOI shape and contour linework; returns design-file feet."""
+
+    def __init__(self, unit_name):
+        self.w = MstnWriter(unit_name)      # reuse the UOR / global-origin setup
+        self.k, self.go = self.w.k, self.w.go
+        self.root = self.w.modelRef
+
+    # ---- coordinates
+    def to_ft(self, pt):
+        return ((pt.x - self.go.x) / self.k, (pt.y - self.go.y) / self.k, (pt.z - self.go.z) / self.k)
+
+    def transform_to_root(self, modelRef):
+        tf = Transform()
+        tf.InitIdentity()
+        try:
+            ref = modelRef
+            guard = 0
+            while ref is not None and ref.IsDgnAttachment() and guard < 20:
+                att = ref.AsDgnAttachment()
+                t = Transform()
+                att.GetTransformToParent(t, True)
+                tf = Transform.FromProduct(t, tf)
+                ref = ref.GetParentModelRef()
+                guard += 1
+        except Exception:
+            pass
+        return tf
+
+    def curve_points(self, eh, tf, spacing_ft):
+        """Stroked vertex list (feet) for a linear element, or None."""
+        try:
+            cv = ICurvePathQuery.ElementToCurveVector(eh)
+        except Exception:
+            cv = None
+        if cv is None:
+            return None, False
+        opts = IFacetOptions.CreateForCurves()
+        try:
+            opts.MaxEdgeLength = max(spacing_ft, 1.0) * self.k
+        except Exception:
+            pass
+        pts = DPoint3dArray()
+        cv.AddStrokePoints(pts, opts)
+        if len(pts) < 2:
+            return None, False
+        tf.Multiply(pts)
+        closed = False
+        try:
+            closed = bool(cv.IsClosedPath() or cv.IsAnyRegionType())
+        except Exception:
+            pass
+        return [self.to_ft(p) for p in pts], closed
+
+    def level_name(self, eh, modelRef):
+        try:
+            lid = ElementPropertiesGetter(eh).GetLevel()
+            lh = modelRef.GetLevelCache().GetLevel(lid)
+            return str(lh.GetName())
+        except Exception:
+            return ""
+
+    # ---- AOI shape
+    def shape_from_handle(self, eh):
+        pts, closed = self.curve_points(eh, self.transform_to_root(eh.GetModelRef()), 5.0)
+        if not pts or not closed or len(pts) < 3:
+            return None
+        poly = [(q[0], q[1]) for q in pts]
+        if math.hypot(poly[0][0] - poly[-1][0], poly[0][1] - poly[-1][1]) < 1e-6:
+            poly = poly[:-1]
+        area, _ = poly_area_centroid(poly)
+        return poly if abs(area) > 1.0 else None
+
+    def shape_from_selection(self):
+        try:
+            ssm = SelectionSetManager.GetManager()
+            for i in range(ssm.NumSelected()):
+                eh = ElementHandle()
+                ssm.GetElement(i, eh)
+                poly = self.shape_from_handle(eh)
+                if poly:
+                    return poly
+        except Exception:
+            pass
+        return None
+
+    # ---- contours
+    def _read_terrain(self, modelRef, depth, keep, box, raw, stats):
+        """Terrain elements (Scalable Mesh / civil terrain, type 106) carry no linework of
+        their own; collect their displayed contours (or facet vertices) via a graphics
+        processor.  Some Scalable Meshes store Z in feet inside a metre-based mesh, which
+        MicroStation then scales by 3.2808 - detect that against the element range."""
+        model = modelRef.GetDgnModel()
+        if model is None:
+            return
+        bx0, by0, bx1, by1 = box
+        root_tf = self.transform_to_root(modelRef)
+        for elRef in model.GetGraphicElements():
+            try:
+                eh = ElementHandle(elRef, modelRef)
+                if eh.GetElementType() != 106:
+                    continue
+            except Exception:
+                continue
+            proc = _TerrainGraphics(self)
+            try:
+                ElementGraphicsOutput.Process(eh, proc, self.root)
+            except Exception:
+                continue
+            ranges = []
+            try:
+                r = DRange3d()
+                eh.GetDisplayHandler().CalcElementRange(eh, r, None)
+                if r.high.z > r.low.z:
+                    lo = DPoint3dArray()
+                    lo.append(r.low)
+                    lo.append(r.high)
+                    root_tf.Multiply(lo)
+                    ranges.append((self.to_ft(lo[0])[2], self.to_ft(lo[1])[2]))
+            except Exception:
+                pass
+            if ranges:
+                stats.setdefault("terrain_z", []).extend(ranges)
+            if proc.curves or proc.points:
+                stats.setdefault("terrain_raw", []).append((proc.curves, proc.points))
+        if depth < 6:
+            try:
+                atts = modelRef.GetDgnAttachments()
+            except Exception:
+                atts = None
+            for att in (atts or []):
+                try:
+                    if att.IsDisplayed() and att.GetDgnModel() is not None:
+                        self._read_terrain(att, depth + 1, keep, box, raw, stats)
+                except Exception:
+                    pass
+        if depth:
+            return
+        groups = stats.pop("terrain_raw", [])
+        zr = stats.pop("terrain_z", [])
+        if not groups:
+            return
+        allz = sorted([q[2] for cs, ps in groups for c in cs for q in c[:1]] +
+                      [p[2] for cs, ps in groups for p in ps[:2000]])
+        scale = 1.0
+        if allz and zr:
+            zlo = min(a for a, b in zr)
+            zhi = max(b for a, b in zr)
+            zc = allz[len(allz) // 2]      # median: robust to the range-box edges some terrains draw
+            if not (zlo - 1.0 <= zc <= zhi + 1.0) and zc and (zlo + zhi):
+                ratio = zc / (0.5 * (zlo + zhi))
+                for f in (SURVEY_FT_PER_M, 1.0 / SURVEY_FT_PER_M):
+                    if abs(ratio / f - 1.0) < 0.02:
+                        scale = 1.0 / f
+                        break
+        stats["terrain_zscale_detected"] = scale
+        if not getattr(self, "terrain_unit_fix", False):
+            scale = 1.0         # default: keep Z exactly as MicroStation displays it
+        stats["terrain_zscale"] = scale
+        box_z = [v for ab in zr for v in ab]
+        n = 0
+        for cs, ps in groups:
+            for c in cs:
+                if any(abs(c[0][2] - v) < 1e-3 for v in box_z):
+                    continue            # element range-box edge, not a contour
+                run = []
+                for q in c:
+                    if bx0 <= q[0] <= bx1 and by0 <= q[1] <= by1 and keep(q[0], q[1]):
+                        run.append((q[0], q[1], q[2] * scale))
+                    elif run:
+                        raw.append(run)
+                        run = []
+                if run:
+                    raw.append(run)
+                    n += 1
+            for p in ps:
+                if bx0 <= p[0] <= bx1 and by0 <= p[1] <= by1 and keep(p[0], p[1]):
+                    raw.append([(p[0], p[1], p[2] * scale)])
+                    n += 1
+        if n:
+            stats["elements"] += n
+            stats["levels"].add("Terrain model")
+
+    def read_contours(self, aoi, level_filter, buffer_ft, spacing_ft, max_pts=8000, include_terrain=True):
+        """Collect constant-elevation linework on matching levels, clipped to AOI + buffer.
+        Terrain models (Scalable Mesh / civil terrain) contribute their displayed contours."""
+        filt = (level_filter or "").strip().upper()
+        xs = [q[0] for q in aoi]
+        ys = [q[1] for q in aoi]
+        bx0, bx1 = min(xs) - buffer_ft, max(xs) + buffer_ft
+        by0, by1 = min(ys) - buffer_ft, max(ys) + buffer_ft
+        stats = {"elements": 0, "models": 0, "levels": set()}
+        raw = []
+
+        def keep(x, y):
+            if not (bx0 <= x <= bx1 and by0 <= y <= by1):
+                return False
+            return point_in_poly(x, y, aoi) or dist_to_poly_edges(x, y, aoi) <= buffer_ft
+
+        def scan(modelRef, depth):
+            model = modelRef.GetDgnModel()
+            if model is None:
+                return
+            stats["models"] += 1
+            tf = self.transform_to_root(modelRef)
+            for elRef in model.GetGraphicElements():
+                try:
+                    eh = ElementHandle(elRef, modelRef)
+                except Exception:
+                    eh = ElementHandle(elRef)
+                lname = self.level_name(eh, modelRef)
+                if lname.upper().startswith(("SWM-", "HYD_SWM_")):
+                    continue
+                if filt and filt not in lname.upper():
+                    continue
+                pts, _ = self.curve_points(eh, tf, spacing_ft)
+                if not pts:
+                    continue
+                zs = [q[2] for q in pts]
+                if not filt and (max(zs) - min(zs)) > 0.01:
+                    continue            # no filter: only constant-Z linework counts as a contour
+                run = []
+                for q in pts:
+                    if keep(q[0], q[1]):
+                        run.append(q)
+                    elif run:
+                        raw.append(run)
+                        run = []
+                if run:
+                    raw.append(run)
+                stats["elements"] += 1
+                stats["levels"].add(lname)
+            if depth < 6:
+                try:
+                    atts = modelRef.GetDgnAttachments()
+                except Exception:
+                    atts = None
+                for att in (atts or []):
+                    try:
+                        if att.IsDisplayed() and att.GetDgnModel() is not None:
+                            scan(att, depth + 1)
+                    except Exception:
+                        pass
+
+        scan(self.root, 0)
+        if include_terrain:
+            self._read_terrain(self.root, 0, keep, (bx0, by0, bx1, by1), raw, stats)
+        sp = max(spacing_ft, 1.0)
+        npts = sum(len(c) for c in raw)
+        while True:
+            cont = [resample_polyline(c, sp) if len(c) > 1 else c for c in raw]
+            n = sum(len(c) for c in cont)
+            if n <= max_pts or sp > 200:
+                break
+            sp *= 1.5
+        stats["levels"] = sorted(stats["levels"])
+        stats["spacing"] = sp
+        stats["raw_pts"] = npts
+        return cont, stats
+
+
+SURVEY_FT_PER_M = 3937.0 / 1200.0
+
+
+class _TerrainGraphics(IElementGraphicsProcessor if HAVE_MSTN else object):
+    """Collects a terrain element's displayed contours (constant-Z strings) and any
+    facet vertices, in design-file feet."""
+
+    def __init__(self, ground):
+        IElementGraphicsProcessor.__init__(self)
+        self.g = ground
+        self.tf = None
+        self.curves = []
+        self.points = []
+
+    def _ProcessAsFacets(self, isPolyface):
+        return True
+
+    def _ProcessAsBody(self, isCurved):
+        return False
+
+    def _AnnounceTransform(self, trans):
+        self.tf = trans
+
+    def _pts(self, arr):
+        if self.tf is not None:
+            self.tf.Multiply(arr)
+        return [self.g.to_ft(p) for p in arr]
+
+    def _ProcessCurveVector(self, curves, isFilled):
+        try:
+            arr = DPoint3dArray()
+            curves.AddStrokePoints(arr, IFacetOptions.CreateForCurves())
+            if len(arr) >= 2:
+                pts = self._pts(arr)
+                zs = [q[2] for q in pts]
+                if max(zs) - min(zs) < 0.01:      # contour, not a triangle edge / boundary
+                    self.curves.append(pts)
+        except Exception:
+            pass
+        return BentleyStatus.eSUCCESS
+
+    def _ProcessFacets(self, meshData, isFilled):
+        try:
+            arr = DPoint3dArray()
+            for p in meshData.Point:
+                arr.append(p)
+            if len(self.points) < 200000:
+                self.points.extend(self._pts(arr))
+        except Exception:
+            pass
+        return BentleyStatus.eSUCCESS
+
+
+class ShapePickTool(DgnElementSetTool if HAVE_MSTN else object):
+    """Single-click locate tool for a closed shape; hands the element to a callback."""
+
+    def __init__(self, toolId, on_pick):
+        DgnElementSetTool.__init__(self, toolId)
+        self.on_pick = on_pick
+        self.m_self = self
+
+    def _DoGroups(self):
+        return False
+
+    def _AllowSelection(self):
+        return DgnElementSetTool.eUSES_SS_None
+
+    def _NeedAcceptPoint(self):
+        return False
+
+    def _WantDynamics(self):
+        return False
+
+    def _OnPostLocate(self, path, cantAcceptReason):
+        if not DgnElementSetTool._OnPostLocate(self, path, cantAcceptReason):
+            return False
+        try:
+            eh = ElementHandle(path.GetHeadElem(), path.GetRoot())
+            cv = ICurvePathQuery.ElementToCurveVector(eh)
+            return cv is not None and (cv.IsClosedPath() or cv.IsAnyRegionType())
+        except Exception:
+            return False
+
+    def _OnElementModify(self, eeh):
+        try:
+            self.on_pick(ElementHandle(eeh.GetElementRef(), eeh.GetModelRef()))
+        except Exception as ex:
+            self.on_pick(ex)
+        return BentleyStatus.eERROR       # never modify the picked element
+
+    def _OnRestartTool(self):
+        self._ExitTool()
+
+    def _OnResetButton(self, ev):
+        self._ExitTool()
+        return True
+
+
+class PointPickTool(DgnPrimitiveTool if HAVE_MSTN else object):
+    """Single data point (AccuSnap on); hands (x, y, z) in UORs - or None on reset - to a callback."""
+
+    def __init__(self, on_pick, prompt):
+        DgnPrimitiveTool.__init__(self, 0, 0)
+        self.on_pick = on_pick
+        self.prompt = prompt
+        self.m_self = self
+
+    def _OnPostInstall(self):
+        try:
+            AccuSnap.GetInstance().EnableSnap(True)
+        except Exception:
+            pass
+        try:
+            NotificationManager.OutputPrompt(self.prompt)
+        except Exception:
+            pass
+        DgnPrimitiveTool._OnPostInstall(self)
+
+    def _OnDataButton(self, ev):
+        pt = ev.GetPoint()
+        cb, self.on_pick = self.on_pick, None
+        self._ExitTool()
+        if cb:
+            cb((float(pt.x), float(pt.y), float(pt.z)))
+        return True
+
+    def _OnResetButton(self, ev):
+        cb, self.on_pick = self.on_pick, None
+        self._ExitTool()
+        if cb:
+            cb(None)
+        return True
+
+    def _OnRestartTool(self):
+        self._ExitTool()
+
+
+# ==========================================================================
+#  UI
+# ==========================================================================
+QSS = """
+* { font-family: 'Segoe UI'; font-size: 10pt; color: #E6EDF3; }
+QWidget#root { background: #0D1117; }
+QLabel#title { font-size: 16pt; font-weight: 600; color: #F0F6FC; }
+QLabel#subtitle { color: #8B949E; font-size: 9pt; }
+QLabel#chip { border-radius: 10px; padding: 3px 10px; font-weight: 600; }
+QFrame#card { background: #161B22; border: 1px solid #30363D; border-radius: 10px; }
+QTabWidget::pane { border: 1px solid #30363D; border-radius: 8px; background: #161B22; top: -1px; }
+QTabBar { font-family: 'Segoe UI'; font-size: 10pt; font-weight: 600; }
+QTabBar::tab { background: transparent; color: #8B949E; font-family: 'Segoe UI'; font-size: 10pt; font-weight: 600; padding: 7px 14px; border: none; border-bottom: 2px solid transparent; }
+QTabBar QToolButton { background: #161B22; border: 1px solid #30363D; border-radius: 4px; }
+QTabBar::tab:selected { color: #F0F6FC; border-bottom: 2px solid #2F81F7; }
+QTabBar::tab:hover { color: #E6EDF3; }
+QGroupBox { border: 1px solid #30363D; border-radius: 8px; margin-top: 14px; padding: 8px 8px 4px 8px; background: #0D1117; }
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #F5A15C; font-weight: 600; }
+QFrame#banner { background: #003865; border: none; border-bottom: 3px solid #E87722; border-radius: 10px; }
+QFrame#banner QLabel { background: transparent; }
+QFrame#banner QLabel#title { color: #FFFFFF; }
+QFrame#banner QLabel#subtitle { color: #C4DAEE; }
+QFrame#banner QPushButton#themeBtn { background: #0B4A80; border: 1px solid #2F6CA3; color: #FFFFFF; }
+QFrame#banner QPushButton#themeBtn:hover { background: #E87722; border: 1px solid #E87722; }
+QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { background: #0D1117; border: 1px solid #30363D; border-radius: 6px; padding: 3px 6px; min-height: 22px; }
+QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus, QLineEdit:focus { border: 1px solid #2F81F7; }
+QDoubleSpinBox:disabled, QSpinBox:disabled, QComboBox:disabled, QLineEdit:disabled { color: #6E7681; background: #161B22; }
+QComboBox QAbstractItemView { background: #161B22; selection-background-color: #1F6FEB; border: 1px solid #30363D; }
+QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #30363D; background: #0D1117; }
+QCheckBox::indicator:checked { background: #2F81F7; border: 1px solid #2F81F7; }
+QPushButton { background: #21262D; border: 1px solid #30363D; border-radius: 8px; padding: 8px 14px; font-weight: 600; }
+QPushButton:hover { background: #30363D; }
+QPushButton#primary { background: #238636; border: 1px solid #2EA043; color: white; }
+QPushButton#primary:hover { background: #2EA043; }
+QPushButton#primary:disabled { background: #1B3A24; color: #6E7681; }
+QPushButton#danger { color: #F85149; }
+QScrollArea { border: none; background: transparent; }
+QScrollArea > QWidget > QWidget#scrollInner { background: transparent; }
+QScrollArea > QWidget { background: transparent; }
+QScrollBar:vertical { background: transparent; width: 10px; }
+QScrollBar::handle:vertical { background: #30363D; border-radius: 5px; min-height: 30px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QTextBrowser, QTableWidget { background: #0D1117; border: none; border-radius: 6px; gridline-color: #21262D; }
+QHeaderView::section { background: #161B22; color: #8B949E; border: none; padding: 4px; }
+QSplitter::handle { background: #0D1117; }
+QDialog, QMessageBox, QInputDialog { background: #161B22; }
+QMessageBox QLabel, QDialog QLabel { color: #E6EDF3; background: transparent; }
+QMessageBox QPushButton { min-width: 72px; }
+QToolTip { background: #161B22; color: #E6EDF3; border: 1px solid #30363D; padding: 4px; }
+"""
+
+STATUS_COLORS = {PASS: ("#3FB950", "#0F2A17"), WARN: ("#D29922", "#2E2208"), FAIL: ("#F85149", "#3A1214"), INFO: ("#58A6FF", "#0C2340")}
+
+def logo_pixmap(w, h=None, dpr=1.0):
+    """Render the title logo (VDOT_logo.svg/.png beside the script if present, else LOGO_SVG)
+    centred in a w x h pixmap, aspect ratio preserved. Returns None on failure."""
+    h = h or w
+    try:
+        import os
+        from PyQt5.QtSvg import QSvgRenderer
+        from PyQt5.QtCore import QByteArray
+        try:
+            here = os.path.dirname(os.path.abspath(__file__))
+        except Exception:
+            here = os.getcwd()
+        src = None
+        for nm in LOGO_FILES:
+            fp = os.path.join(here, nm)
+            if os.path.isfile(fp):
+                src = fp
+                break
+        W, H = int(round(w * dpr)), int(round(h * dpr))
+        pm = QPixmap(W, H)
+        pm.fill(Qt.transparent)
+        qp = QPainter(pm)
+        qp.setRenderHint(QPainter.Antialiasing)
+        qp.setRenderHint(QPainter.SmoothPixmapTransform)
+        if src and src.lower().endswith(".png"):
+            img = QPixmap(src)
+            sw, sh = float(img.width() or 1), float(img.height() or 1)
+            draw = lambda rc: qp.drawPixmap(rc, img, QRectF(0, 0, sw, sh))
+        else:
+            r = QSvgRenderer(src) if src else QSvgRenderer(QByteArray(LOGO_SVG.encode("utf-8")))
+            vb = r.viewBoxF()
+            sw, sh = (vb.width() or 1.0), (vb.height() or 1.0)
+            draw = lambda rc: r.render(qp, rc)
+        k = min(W / sw, H / sh)
+        dw, dh = sw * k, sh * k
+        draw(QRectF((W - dw) / 2.0, (H - dh) / 2.0, dw, dh))
+        qp.end()
+        pm.setDevicePixelRatio(dpr)
+        return pm
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- light / dark theme
+# Colours above are base keys; DARK_MAP / LIGHT_MAP translate each to the VDOT navy/orange palette
+# used by the placed calc table (TBL). Keys missing from a map are used as-is.
+THEME = {"mode": "dark"}
+DARK_MAP = {
+    "#0D1117": "#0A1626", "#161B22": "#0F2237", "#21262D": "#17304D", "#30363D": "#294A6F",
+    "#E6EDF3": "#E7EEF6", "#F0F6FC": "#FFFFFF", "#C9D1D9": "#C4DAEE", "#8B949E": "#9AAEC4",
+    "#6E7681": "#6C8399", "#2F81F7": "#E87722", "#1F6FEB": "#1D4F82", "#238636": "#E87722",
+    "#2EA043": "#F28C3C", "#1B3A24": "#4B321D",
+}
+LIGHT_MAP = {
+    "#E6EDF3": "#1F2328", "#F0F6FC": "#003865", "#C9D1D9": "#424A53", "#8B949E": "#57606A",
+    "#6E7681": "#7D8792", "#0D1117": "#FFFFFF", "#161B22": "#F4F7FB", "#21262D": "#E5EDF6",
+    "#30363D": "#C9D4E0", "#2F81F7": "#E87722", "#58A6FF": "#0969DA", "#1F6FEB": "#C4DAEE",
+    "#238636": "#E87722", "#2EA043": "#D0661A", "#1B3A24": "#F3CDAE", "#F85149": "#CF222E",
+    "#3FB950": "#1A7F37", "#D29922": "#B57600", "#39C5CF": "#1B7C83", "#7EE787": "#2DA44E",
+    "#C9A86A": "#9A6B2E", "#B1BAC4": "#6E7781", "#0F2A17": "#DAFBE1", "#2E2208": "#FFF8C5",
+    "#3A1214": "#FFEBE9", "#0C2340": "#DDF4FF", "#F5A15C": "#003865",
+}
+SETTINGS_ORG, SETTINGS_APP = "VDOT", "SWM Basin Generator"
+
+
+def is_dark():
+    return THEME["mode"] == "dark"
+
+
+DIM_COLOR = "#58A6FF"      # plan dimension colour (dark theme; light theme maps via LIGHT_MAP)
+DIM_TIER = 26              # pixel spacing between stacked dimension lines
+DIM_FONT_PX = 15           # dimension text height in pixels
+ZOOM_MIN, ZOOM_MAX = 0.25, 20.0
+
+
+def tc(hexcol):
+    """Theme colour: dark-theme hex in, current-theme hex out."""
+    return (DARK_MAP if is_dark() else LIGHT_MAP).get(hexcol.upper(), hexcol)
+
+
+def theme_qss():
+    q = re.sub(r"#[0-9A-Fa-f]{6}", lambda m: tc(m.group(0)), QSS)
+    if not is_dark():
+        q += "QComboBox QAbstractItemView { selection-color: #1F2328; }\n"
+    return q
+
+
+def load_theme():
+    try:
+        v = QSettings(SETTINGS_ORG, SETTINGS_APP).value("theme", "dark")
+        THEME["mode"] = "light" if str(v) == "light" else "dark"
+    except Exception:
+        pass
+
+
+def save_theme():
+    try:
+        QSettings(SETTINGS_ORG, SETTINGS_APP).setValue("theme", THEME["mode"])
+    except Exception:
+        pass
+
+
+class PreviewWidget(QWidget):
+    """Plan or section preview drawn with QPainter."""
+
+    def __init__(self, mode, parent=None):
+        super(PreviewWidget, self).__init__(parent)
+        self.mode = mode
+        self.design = None
+        self.setMinimumHeight(260)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.zoomable = (mode == "dims")
+        self.zoom = 1.0
+        self.pan = QPointF(0.0, 0.0)
+        self._drag = None
+        self._zbtns = []
+        if self.zoomable:
+            self.setCursor(Qt.OpenHandCursor)
+            for txt, tip, fn in (("+", "Zoom in", lambda: self.zoom_by(1.25)),
+                                 ("\u2212", "Zoom out", lambda: self.zoom_by(0.8)),
+                                 ("Fit", "Zoom to fit (or double-click)", self.zoom_fit)):
+                b = QPushButton(txt, self)
+                b.setToolTip(tip)
+                b.setFixedSize(44 if txt == "Fit" else 32, 28)
+                b.setStyleSheet("QPushButton { padding: 0px; min-width: 0px; min-height: 0px; font-size: 15px; font-weight: 600; }")
+                b.setCursor(Qt.PointingHandCursor)
+                b.setFocusPolicy(Qt.NoFocus)
+                b.clicked.connect(fn)
+                self._zbtns.append(b)
+
+    def set_design(self, d):
+        self.design = d
+        self.update()
+
+    # ---- zoom / pan (Dimensions tab)
+    def resizeEvent(self, ev):
+        x = self.width() - 10
+        for b in reversed(self._zbtns):
+            x -= b.width()
+            b.move(x, 8)
+            x -= 4
+        super(PreviewWidget, self).resizeEvent(ev)
+
+    def zoom_by(self, k, at=None):
+        if at is None:
+            at = QPointF(self.width() / 2.0, self.height() / 2.0)
+        nz = max(ZOOM_MIN, min(ZOOM_MAX, self.zoom * k))
+        k = nz / self.zoom
+        self.pan = QPointF(at.x() - (at.x() - self.pan.x()) * k, at.y() - (at.y() - self.pan.y()) * k)
+        self.zoom = nz
+        self.update()
+
+    def zoom_fit(self):
+        self.zoom, self.pan = 1.0, QPointF(0.0, 0.0)
+        self.update()
+
+    def wheelEvent(self, ev):
+        if not self.zoomable:
+            return super(PreviewWidget, self).wheelEvent(ev)
+        steps = ev.angleDelta().y() / 120.0
+        if steps:
+            self.zoom_by(1.2 ** steps, QPointF(ev.pos()))
+        ev.accept()
+
+    def mousePressEvent(self, ev):
+        if self.zoomable and ev.button() in (Qt.LeftButton, Qt.MiddleButton):
+            self._drag = (QPointF(ev.pos()), QPointF(self.pan))
+            self.setCursor(Qt.ClosedHandCursor)
+            ev.accept()
+            return
+        super(PreviewWidget, self).mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._drag is not None:
+            p0, pan0 = self._drag
+            self.pan = QPointF(pan0.x() + ev.pos().x() - p0.x(), pan0.y() + ev.pos().y() - p0.y())
+            self.update()
+            return
+        super(PreviewWidget, self).mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self._drag is not None:
+            self._drag = None
+            self.setCursor(Qt.OpenHandCursor)
+            return
+        super(PreviewWidget, self).mouseReleaseEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        if self.zoomable:
+            self.zoom_fit()
+            return
+        super(PreviewWidget, self).mouseDoubleClickEvent(ev)
+
+    def paintEvent(self, ev):
+        qp = QPainter(self)
+        qp.setRenderHint(QPainter.Antialiasing)
+        qp.fillRect(self.rect(), QColor(tc("#0D1117")))
+        d = self.design
+        if d is None:
+            return
+        try:
+            if self.mode == "plan":
+                self._plan(qp, d)
+            elif self.mode == "dims":
+                self._plan(qp, d, dims=True)
+            else:
+                self._section(qp, d)
+        except Exception as ex:   # keep the UI alive on bad inputs
+            qp.setPen(QColor(tc("#F85149")))
+            qp.drawText(self.rect(), Qt.AlignCenter, "Preview error: %s" % ex)
+
+    def _fit(self, xs, ys, pad=28, equal=True):
+        """pad = one margin in pixels, or (left, top, right, bottom)."""
+        pl, pt, pr, pb = (pad, pad, pad, pad) if isinstance(pad, (int, float)) else pad
+        xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
+        w, h = max(self.width() - pl - pr, 20), max(self.height() - pt - pb, 20)
+        sx = w / max(xmax - xmin, 1e-6)
+        sy = h / max(ymax - ymin, 1e-6)
+        if equal:
+            sx = sy = min(sx, sy)
+        ox = pl + (w - (xmax - xmin) * sx) / 2.0
+        oy = pb + (h - (ymax - ymin) * sy) / 2.0
+        H = self.height()
+        if self.zoomable:
+            z, tx, ty = self.zoom, self.pan.x(), self.pan.y()
+            return lambda x, y: QPointF((ox + (x - xmin) * sx) * z + tx, (H - (oy + (y - ymin) * sy)) * z + ty)
+        return lambda x, y: QPointF(ox + (x - xmin) * sx, H - (oy + (y - ymin) * sy))
+
+    def _poly(self, qp, f, pts, pen, brush=None):
+        qp.setPen(pen)
+        qp.setBrush(brush if brush is not None else Qt.NoBrush)
+        qp.drawPolygon(QPolygonF([f(q[0], q[1]) for q in pts]))
+
+    def _plan(self, qp, d, dims=False):
+        p = d.p
+        allp = d.toe + d.crest_out
+        xs_fit = [q[0] for q in allp] + [d.x_end + 30]
+        ys_fit = [q[1] for q in allp]
+        aoi_l = None
+        if d.tin is not None and d.tin.aoi:
+            aoi_l = [d.to_local(q[0], q[1]) for q in d.tin.aoi]
+            xs_fit += [q[0] for q in aoi_l]
+            ys_fit += [q[1] for q in aoi_l]
+        dims = bool(dims)
+        f = self._fit(xs_fit, ys_fit, (34 + 3 * DIM_TIER, 44 + 3 * DIM_TIER, 28, 56) if dims else 28)
+        if d.tin is not None:
+            xa, xb, ya, yb = min(xs_fit) - 20, max(xs_fit) + 20, min(ys_fit) - 20, max(ys_fit) + 20
+            zs = sorted(set(round(c[0][2], 2) for c in d.tin.contours if c))
+            zmaj = set(z for z in zs if abs(z / 5.0 - round(z / 5.0)) < 1e-6)
+            for c in d.tin.contours:
+                loc = [d.to_local(q[0], q[1]) for q in c]
+                if all(not (xa <= q[0] <= xb and ya <= q[1] <= yb) for q in loc):
+                    continue
+                major = round(c[0][2], 2) in zmaj
+                qp.setPen(QPen(QColor(150, 120, 90, 200 if major else 110) if is_dark()
+                               else QColor(120, 120, 120, 200 if major else 120), 1.3 if major else 0.8))
+                qp.drawPolyline(QPolygonF([f(q[0], q[1]) for q in loc]))
+            if aoi_l:
+                self._poly(qp, f, aoi_l, QPen(QColor(tc("#39C5CF")), 1.5, Qt.DashLine))
+        self._poly(qp, f, d.toe, QPen(QColor(tc("#6E7681")), 1, Qt.DashLine), QBrush(QColor(104, 150, 72, 60)))
+        self._poly(qp, f, d.crest_out, QPen(QColor(tc("#7EE787")), 1.5), QBrush(QColor(104, 150, 72, 110)))
+        self._poly(qp, f, d.R_top_in, QPen(QColor(tc("#7EE787")), 1.5), QBrush(QColor(176, 150, 104, 120)))
+        if d.has_bench:
+            self._poly(qp, f, d.bench_out, QPen(QColor(tc("#C9A86A")), 1), QBrush(QColor(176, 150, 104, 150)))
+        if d.wet and p["water"]:
+            wp = d.water_poly(p["z_pool"])
+            if len(wp) >= 3:
+                self._poly(qp, f, wp, QPen(Qt.NoPen), QBrush(QColor(38, 98, 160, 140)))
+        self._poly(qp, f, d.R0, QPen(QColor(tc("#C9A86A")), 1.2))
+        if p["contours"]:
+            try:
+                ct_lines, ct_labels = d.contour_annotation()
+            except Exception:
+                ct_lines, ct_labels = [], []
+            for (z, major, pl) in ct_lines:
+                if is_dark():
+                    qp.setPen(QPen(QColor(240, 200, 150, 235) if major else QColor(225, 190, 150, 150), 1.4 if major else 0.8))
+                else:
+                    qp.setPen(QPen(QColor(122, 74, 24, 235) if major else QColor(150, 100, 50, 170), 1.4 if major else 0.8))
+                qp.drawPolyline(QPolygonF([f(q[0], q[1]) for q in pl]))
+            o = f(0.0, 0.0)
+            px_ft = math.hypot(f(1.0, 0.0).x() - o.x(), f(1.0, 0.0).y() - o.y())
+            fs = max(6.0, min(11.0, p["ct_text_h"] * px_ft))
+            fnt = QFont("Segoe UI", 8)
+            fnt.setPixelSize(int(round(fs)))
+            qp.setFont(fnt)
+            for (x, y, z, ang, txt, major) in ct_labels:
+                c = f(x, y)
+                qp.save()
+                qp.translate(c)
+                qp.rotate(-ang)
+                if is_dark():
+                    qp.setPen(QColor(255, 220, 170) if major else QColor(235, 205, 170))
+                else:
+                    qp.setPen(QColor(110, 60, 15) if major else QColor(140, 90, 40))
+                qp.drawText(QRectF(-40, -fs, 80, 2 * fs), Qt.AlignCenter, txt)
+                qp.restore()
+        if p["forebay"]:
+            xf = d.r["fb_x"]
+            qp.setPen(QPen(QColor(tc("#B1BAC4")), 3))
+            qp.drawLine(f(xf, -p["W"] * 0.5), f(xf, p["W"] * 0.5))
+        if d.es_geom:
+            c, de, ne, B, m = d.es_geom
+            pts = []
+            for (sl, sn) in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                pts.append((c[0] + de[0] * sl * B / 2 + ne[0] * sn * (p["top_w"] / 2 + 12),
+                            c[1] + de[1] * sl * B / 2 + ne[1] * sn * (p["top_w"] / 2 + 12)))
+            self._poly(qp, f, pts, QPen(QColor(tc("#D29922")), 1.5), QBrush(QColor(210, 153, 34, 90)))
+        lo, wo = d.r["riser_outer"]
+        self._poly(qp, f, [(d.riser_x - lo / 2, -wo / 2), (d.riser_x + lo / 2, -wo / 2), (d.riser_x + lo / 2, wo / 2), (d.riser_x - lo / 2, wo / 2)],
+                   QPen(QColor(tc("#F0F6FC")), 1), QBrush(QColor(tc("#B1BAC4"))))
+        qp.setPen(QPen(QColor(tc("#E6EDF3")), max(2.0, d.OD * 2)))
+        qp.drawLine(f(d.x_start, 0), f(d.x_end, 0))
+        if dims:
+            self._plan_dims(qp, f, d)
+        qp.setPen(QColor(tc("#8B949E")))
+        qp.setFont(QFont("Segoe UI", 8))
+        if dims:
+            hdr = QColor(tc("#0D1117"))
+            hdr.setAlpha(220)
+            qp.fillRect(QRectF(0, 0, self.width(), 42), hdr)
+            qp.setPen(QColor(tc("#8B949E")))
+            qp.drawText(10, 16, "PLAN DIMENSIONS (ft)  | zoom %d%%" % round(self.zoom * 100))
+            qp.drawText(10, 32, "Mouse wheel = zoom at cursor  \u2022  drag = pan  \u2022  double-click / Fit = reset")
+            return
+        qp.drawText(10, 16, "PLAN (local axes) - flow ->  | riser, barrel, aux. spillway (amber)"
+                    + ("  | proposed contours (tan)" if p["contours"] else "")
+                    + ("  | existing contours (brown), AOI (cyan)" if d.tin is not None else ""))
+
+    # ---- plan dimensions (screen-space drafting)
+    @staticmethod
+    def _bbox(pts):
+        xs = [q[0] for q in pts]
+        ys = [q[1] for q in pts]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    def _dim_label(self, qp, c, txt, rot=0.0):
+        fm = qp.fontMetrics()
+        w, h = fm.horizontalAdvance(txt) + 8, fm.height() + 2
+        qp.save()
+        qp.translate(c)
+        qp.rotate(rot)
+        bg = QColor(tc("#0D1117"))
+        bg.setAlpha(225)
+        qp.setPen(Qt.NoPen)
+        qp.setBrush(bg)
+        qp.drawRoundedRect(QRectF(-w / 2.0, -h / 2.0, w, h), 3, 3)
+        qp.setPen(QColor(tc(DIM_COLOR)))
+        qp.drawText(QRectF(-w / 2.0, -h / 2.0, w, h), Qt.AlignCenter, txt)
+        qp.restore()
+
+    def _arrow(self, qp, tip, ux, uy, size=8.0):
+        """Filled arrowhead at tip pointing along (ux, uy)."""
+        px, py = -uy, ux
+        a = QPointF(tip.x() - ux * size + px * size * 0.38, tip.y() - uy * size + py * size * 0.38)
+        b = QPointF(tip.x() - ux * size - px * size * 0.38, tip.y() - uy * size - py * size * 0.38)
+        qp.setPen(Qt.NoPen)
+        qp.setBrush(QColor(tc(DIM_COLOR)))
+        qp.drawPolygon(QPolygonF([tip, a, b]))
+
+    def _dim_linear(self, qp, p1, p2, feat1, feat2, txt, vertical):
+        """Dimension between screen points p1-p2 (on the dimension line); extension lines from feat1/feat2."""
+        col = QColor(tc(DIM_COLOR))
+        ext = QPen(col, 0.8)
+        qp.setPen(ext)
+        for (pt, ft) in ((p1, feat1), (p2, feat2)):
+            if vertical:
+                s = 1.0 if pt.x() < ft.x() else -1.0
+                qp.drawLine(QPointF(ft.x() - 3 * s, ft.y()), QPointF(pt.x() - 3 * s, pt.y()))
+            else:
+                s = 1.0 if pt.y() < ft.y() else -1.0
+                qp.drawLine(QPointF(ft.x(), ft.y() - 3 * s), QPointF(pt.x(), pt.y() - 3 * s))
+        qp.setPen(QPen(col, 1.1))
+        qp.drawLine(p1, p2)
+        L = math.hypot(p2.x() - p1.x(), p2.y() - p1.y())
+        if L < 1e-6:
+            return
+        ux, uy = (p2.x() - p1.x()) / L, (p2.y() - p1.y()) / L
+        self._arrow(qp, p1, -ux, -uy)
+        self._arrow(qp, p2, ux, uy)
+        mid = QPointF((p1.x() + p2.x()) / 2.0, (p1.y() + p2.y()) / 2.0)
+        self._dim_label(qp, mid, txt, -90.0 if vertical else 0.0)
+
+    def _plan_dims(self, qp, f, d):
+        p, r = d.p, d.r
+        fnt = QFont("Segoe UI", 8)
+        fnt.setPixelSize(DIM_FONT_PX)
+        fnt.setBold(True)
+        qp.setFont(fnt)
+        feats = [("BOTTOM", d.R0), ("TOP OF EMB.", d.R_top_in), ("OVERALL", d.toe)]
+        ox0, oy0, ox1, oy1 = self._bbox(d.toe)
+        top_s = f(0.0, oy1).y()            # screen y of the outermost top edge
+        left_s = f(ox0, 0.0).x()           # screen x of the outermost left edge
+        for i, (name, pts) in enumerate(feats):
+            x0, y0, x1, y1 = self._bbox(pts)
+            yl = top_s - 20 - DIM_TIER * i
+            a, b = f(x0, y1), f(x1, y1)
+            self._dim_linear(qp, QPointF(a.x(), yl), QPointF(b.x(), yl), a, b,
+                             "%s  %.1f'" % (name, x1 - x0), False)
+            xl = left_s - 20 - DIM_TIER * i
+            a, b = f(x0, y1), f(x0, y0)
+            self._dim_linear(qp, QPointF(xl, a.y()), QPointF(xl, b.y()), a, b,
+                             "%s  %.1f'" % (name, y1 - y0), True)
+
+        # embankment top width, across the crest on the low (-y) side
+        ix0, iy0, ix1, iy1 = self._bbox(d.R_top_in)
+        cx0, cy0, cx1, cy1 = self._bbox(d.crest_out)
+        xm = ix0 + 0.3 * (ix1 - ix0)
+        a, b = f(xm, iy0), f(xm, cy0)
+        col = QColor(tc(DIM_COLOR))
+        qp.setPen(QPen(col, 1.1))
+        qp.drawLine(a, b)
+        self._arrow(qp, a, 0.0, -1.0)
+        self._arrow(qp, b, 0.0, 1.0)
+        tip = f(xm, oy0)
+        qp.setPen(QPen(col, 0.8, Qt.DotLine))
+        qp.drawLine(b, QPointF(tip.x(), tip.y() + 12))
+        self._dim_label(qp, QPointF(tip.x(), tip.y() + 24), "TOP WIDTH  %.1f'" % p["top_w"])
+
+        # safety bench width, same side further along
+        if d.has_bench:
+            bx0_, by0_, bx1_, by1_ = self._bbox(d.bench_in)
+            ox0b, oy0b, ox1b, oy1b = self._bbox(d.bench_out)
+            xb = ix0 + 0.65 * (ix1 - ix0)
+            a, b = f(xb, by0_), f(xb, oy0b)
+            qp.setPen(QPen(col, 1.1))
+            qp.drawLine(a, b)
+            self._arrow(qp, a, 0.0, -1.0)
+            self._arrow(qp, b, 0.0, 1.0)
+            tipb = f(xb, oy0)
+            qp.setPen(QPen(col, 0.8, Qt.DotLine))
+            qp.drawLine(b, QPointF(tipb.x(), tipb.y() + 12))
+            self._dim_label(qp, QPointF(tipb.x(), tipb.y() + 24), "BENCH  %.1f'  @ El. %.2f" % (p["bench_w"], d.z_bench))
+
+        # corner radii (floor and top of embankment share the fillet centre)
+        rf = float(r.get("corner_r", 0.0) or 0.0)
+        if rf > 0.05:
+            rt = rf + p["m_in"] * (d.z_top - d.z_out)
+            bx0, by0, bx1, by1 = self._bbox(d.R0)
+            cen = (bx1 - rf, by0 + rf)            # lower-right corner of the floor
+            ang = math.radians(-45.0)
+            c = f(*cen)
+            pf = f(cen[0] + rf * math.cos(ang), cen[1] + rf * math.sin(ang))
+            pt_ = f(cen[0] + rt * math.cos(ang), cen[1] + rt * math.sin(ang))
+            qp.setPen(QPen(col, 1.0))
+            qp.drawLine(c, pt_)
+            qp.setBrush(col)
+            qp.drawEllipse(c, 2.0, 2.0)
+            L = math.hypot(pt_.x() - c.x(), pt_.y() - c.y()) or 1.0
+            ux, uy = (pt_.x() - c.x()) / L, (pt_.y() - c.y()) / L
+            self._arrow(qp, pf, ux, uy)
+            self._arrow(qp, pt_, ux, uy)
+            self._dim_label(qp, QPointF(pf.x() - 44 * ux, pf.y() - 18), "R %.1f'" % rf)
+            self._dim_label(qp, QPointF(pt_.x() + 34 * ux, pt_.y() + 16 * uy + 6), "R %.1f'" % rt)
+
+    def _section(self, qp, d):
+        p = d.p
+        prof = d.section_profile()
+        xs = [q[0] for q in prof] + [d.x_end + 25]
+        zs = [q[1] for q in prof] + [p["inv_in"] - p["base_t"] - 1, d.z_top + 1.5]
+        f = self._fit(xs, zs, equal=False)
+        xl, xr = min(xs), max(xs)
+        n_s = 120 if d.tin is not None else 1
+        gpts = [f(xl + (xr - xl) * i / n_s, d.zg(xl + (xr - xl) * i / n_s, 0)) for i in range(n_s + 1)]
+        qp.setPen(QPen(QColor(tc("#6E7681")), 1, Qt.DashLine))
+        qp.drawPolyline(QPolygonF(gpts))
+        for z, col, lab in ((p["z_100"], "#235FC8", "Q100"), (p["z_des"], "#4696DC", "Design"), (p["z_wq"], "#78C8EB", "WQ")):
+            wp = d.water_poly(z)
+            if len(wp) >= 3:
+                x1 = min(q[0] for q in wp)
+                x2 = max(q[0] for q in wp)
+                qp.setPen(QPen(QColor(col), 1.5))
+                qp.drawLine(f(x1, z), f(x2, z))
+                qp.drawText(f(x1, z) + QPointF(4, -3), "%s %.2f" % (lab, z))
+        path = QPainterPath()
+        path.moveTo(f(prof[0][0], prof[0][1]))
+        for q in prof[1:]:
+            path.lineTo(f(q[0], q[1]))
+        qp.setPen(QPen(QColor(tc("#7EE787")), 2))
+        qp.setBrush(Qt.NoBrush)
+        qp.drawPath(path)
+        t = p["riser_t"]
+        lo = p["riser_li"] + 2 * t
+        x0 = d.riser_x - lo / 2
+        qp.setPen(QPen(QColor(tc("#F0F6FC")), 1))
+        qp.setBrush(QBrush(QColor(tc("#B1BAC4"))))
+        for (a, b) in ((x0, x0 + t), (x0 + lo - t, x0 + lo)):
+            pts = [f(a, p["inv_in"]), f(b, p["inv_in"]), f(b, p["z_riser"]), f(a, p["z_riser"])]
+            qp.drawPolygon(QPolygonF(pts))
+        bp = p["base_proj"]
+        qp.drawPolygon(QPolygonF([f(x0 - bp, p["inv_in"] - p["base_t"]), f(x0 + lo + bp, p["inv_in"] - p["base_t"]),
+                                  f(x0 + lo + bp, p["inv_in"]), f(x0 - bp, p["inv_in"])]))
+        qp.setBrush(QBrush(QColor(214, 212, 204, 160)))
+        qp.drawPolygon(QPolygonF([f(d.x_start, p["inv_in"]), f(d.x_end, d.inv_out), f(d.x_end, d.inv_out + d.OD), f(d.x_start, p["inv_in"] + d.OD)]))
+        qp.setPen(QPen(QColor(tc("#F85149")), 1, Qt.DashLine))
+        qp.drawLine(f(xl, d.z_top), f(xr, d.z_top))
+        qp.drawText(f(xr, d.z_top) + QPointF(-90, -3), "Top %.2f" % d.z_top)
+        if d.z_sp is not None:
+            qp.setPen(QPen(QColor(tc("#D29922")), 1, Qt.DashLine))
+            qp.drawLine(f(xl, d.z_sp), f(xr, d.z_sp))
+            qp.drawText(f(xr, d.z_sp) + QPointF(-120, -3), "Aux. spillway %.2f" % d.z_sp)
+        qp.setPen(QColor(tc("#8B949E")))
+        qp.setFont(QFont("Segoe UI", 8))
+        qp.drawText(10, 16, "SECTION along basin axis through riser & barrel (vertical exaggeration)")
+        self._section_berm_dims(qp, f, d, prof)
+
+    def _section_berm_dims(self, qp, f, d, prof):
+        """Horizontal dimensions on the flat berms of the section: embankment crest and safety bench."""
+        levels = [(d.z_top, "TOP")]
+        if d.has_bench:
+            levels.append((d.z_bench, "BENCH"))
+        fnt = QFont("Segoe UI", 8)
+        fnt.setPixelSize(13)
+        fnt.setBold(True)
+        qp.setFont(fnt)
+        col = QColor(tc(DIM_COLOR))
+        for i in range(1, len(prof)):
+            (xa, za), (xb, zb) = prof[i - 1], prof[i]
+            if abs(zb - za) > 0.02 or abs(xb - xa) < 0.5:
+                continue
+            lab = next((n for (z, n) in levels if abs(za - z) < 0.02), None)
+            if lab is None:
+                continue
+            a, b = f(min(xa, xb), za), f(max(xa, xb), za)
+            below = (lab == "BENCH")      # keep clear of the water-surface labels above the bench
+            yl = a.y() + 22 if below else a.y() - 22
+            qp.setPen(QPen(col, 0.8))
+            for pt in (a, b):
+                if below:
+                    qp.drawLine(QPointF(pt.x(), pt.y() + 3), QPointF(pt.x(), yl + 4))
+                else:
+                    qp.drawLine(QPointF(pt.x(), pt.y() - 3), QPointF(pt.x(), yl - 4))
+            qp.setPen(QPen(col, 1.1))
+            pa, pb = QPointF(a.x(), yl), QPointF(b.x(), yl)
+            qp.drawLine(pa, pb)
+            if pb.x() - pa.x() > 14:
+                self._arrow(qp, pa, -1.0, 0.0, 7.0)
+                self._arrow(qp, pb, 1.0, 0.0, 7.0)
+            else:   # too short for inside arrows - point in from outside
+                self._arrow(qp, pa, 1.0, 0.0, 7.0)
+                self._arrow(qp, pb, -1.0, 0.0, 7.0)
+                qp.setPen(QPen(col, 1.1))
+                qp.drawLine(QPointF(pa.x() - 12, yl), pa)
+                qp.drawLine(pb, QPointF(pb.x() + 12, yl))
+            self._dim_label(qp, QPointF((pa.x() + pb.x()) / 2.0, yl + (13 if below else -13)), "%s %.1f'" % (lab, abs(xb - xa)))
+
+class TablePreview(QWidget):
+    """Draws the calculation table exactly as laid out for the drawing."""
+
+    def __init__(self, parent=None):
+        super(TablePreview, self).__init__(parent)
+        self.data = None
+        self.setMinimumHeight(260)
+
+    def set_design(self, d):
+        try:
+            self.data = calc_table_layout(d) if d is not None else None
+        except Exception:
+            self.data = None
+        self.update()
+
+    def paintEvent(self, ev):
+        qp = QPainter(self)
+        qp.setRenderHint(QPainter.Antialiasing)
+        qp.setRenderHint(QPainter.TextAntialiasing)
+        qp.fillRect(self.rect(), QColor(tc("#0D1117")))
+        if not self.data:
+            qp.end()
+            return
+        prims, W, H = self.data
+        sc = min((self.width() - 24) / W, (self.height() - 24) / H)
+        ox, oy = (self.width() - W * sc) / 2.0, (self.height() - H * sc) / 2.0
+
+        def X(u):
+            return ox + u * sc
+
+        def Y(v):
+            return oy + v * sc
+        for pr in prims:
+            if pr[0] == "rect":
+                (x0, y0, x1, y1, fill, edge, rad) = pr[1:]
+                path = QPainterPath()
+                path.addRoundedRect(QRectF(X(x0), Y(y0), (x1 - x0) * sc, (y1 - y0) * sc), rad * sc, rad * sc)
+                qp.setPen(QPen(QColor(*edge), 0.8) if edge else Qt.NoPen)
+                qp.setBrush(QBrush(QColor(*fill)) if fill else Qt.NoBrush)
+                qp.drawPath(path)
+            elif pr[0] == "line":
+                (x0, y0, x1, y1, rgb, wt) = pr[1:]
+                qp.setPen(QPen(QColor(*rgb), 0.6 + 0.6 * wt))
+                qp.drawLine(QPointF(X(x0), Y(y0)), QPointF(X(x1), Y(y1)))
+            else:
+                (x, y, txt, size, rgb, jt, bold) = pr[1:]
+                px = size * sc / 0.72          # MicroStation text height ~ cap height
+                if px < 2.0:
+                    continue
+                f = QFont("Arial")
+                f.setPixelSize(max(1, int(round(px))))
+                f.setBold(bool(bold))
+                qp.setFont(f)
+                qp.setPen(QColor(*rgb))
+                wbox = 4000.0
+                al = {"L": Qt.AlignLeft, "C": Qt.AlignHCenter, "R": Qt.AlignRight}[jt] | Qt.AlignVCenter
+                x0 = X(x) - (0 if jt == "L" else (wbox / 2.0 if jt == "C" else wbox))
+                qp.drawText(QRectF(x0, Y(y) - px, wbox, 2 * px), al, txt)
+        qp.end()
+
+
+class MainWindow(QWidget):
+    def __init__(self):
+        super(MainWindow, self).__init__()
+        self.setObjectName("root")
+        self.setWindowTitle("%s  \u2014  by %s  (build %s)" % (APP_TITLE, APP_AUTHOR, BUILD_DATE))
+        try:
+            import base64
+            ico = QPixmap()
+            ico.loadFromData(base64.b64decode("".join(VDOT_ICON_PNG_B64)), "PNG")
+            self.setWindowIcon(QIcon(ico))
+        except Exception:
+            pass
+        load_theme()
+        self.setStyleSheet(theme_qss())
+        self.setWindowFlags(Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint |
+                            Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMinimumSize(940, 560)
+        self.w = {}
+        self.design = None
+        self.history = []      # list of element-id lists for undo
+        self.tin = None        # GroundTIN from picked AOI + contours
+        self.aoi_area = None   # sq ft of the picked area-of-interest shape
+        self._pick_tool = None
+        self._pt_tool = None
+        self.last_basin_id = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.recompute)
+        self._themed = []      # (label, dark-theme hex) pairs recoloured on theme change
+        self._build()
+        self.apply_theme()
+        self._restore_geometry()
+
+    # -------------------------------------------------------------- widgets
+    def dspin(self, key, lo, hi, dec=2, step=0.5, suffix=""):
+        sb = QDoubleSpinBox()
+        sb.setRange(lo, hi)
+        sb.setDecimals(dec)
+        sb.setSingleStep(step)
+        sb.setValue(DEFAULTS[key])
+        if suffix:
+            sb.setSuffix(" " + suffix)
+        sb.setKeyboardTracking(False)
+        sb.valueChanged.connect(self.schedule)
+        self.w[key] = sb
+        return sb
+
+    def ispin(self, key, lo, hi, suffix=""):
+        sb = QSpinBox()
+        sb.setRange(lo, hi)
+        sb.setValue(int(DEFAULTS[key]))
+        if suffix:
+            sb.setSuffix(" " + suffix)
+        sb.valueChanged.connect(self.schedule)
+        self.w[key] = sb
+        return sb
+
+    def combo(self, key, items):
+        cb = QComboBox()
+        cb.addItems(items)
+        cb.setCurrentText(DEFAULTS[key])
+        cb.currentTextChanged.connect(self.schedule)
+        self.w[key] = cb
+        return cb
+
+    def check(self, key, text):
+        c = QCheckBox(text)
+        c.setChecked(bool(DEFAULTS[key]))
+        c.toggled.connect(self.schedule)
+        self.w[key] = c
+        return c
+
+    def group(self, title, rows):
+        g = QGroupBox(title)
+        fl = QFormLayout(g)
+        fl.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        fl.setHorizontalSpacing(12)
+        fl.setVerticalSpacing(6)
+        for r in rows:
+            if isinstance(r, tuple):
+                lab = QLabel(r[0])
+                lab.setToolTip(r[2] if len(r) > 2 else "")
+                r[1].setToolTip(r[2] if len(r) > 2 else "")
+                fl.addRow(lab, r[1])
+            else:
+                fl.addRow(r)
+        return g
+
+    def page(self, groups):
+        inner = QWidget()
+        inner.setObjectName("scrollInner")
+        v = QVBoxLayout(inner)
+        v.setContentsMargins(6, 6, 6, 6)
+        for g in groups:
+            v.addWidget(g)
+        v.addStretch(1)
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setWidget(inner)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sa.viewport().setAutoFillBackground(False)
+        return sa
+
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(10)
+
+        # header: navy VDOT banner with orange accent rule (matches the placed calc table)
+        banner = QFrame()
+        banner.setObjectName("banner")
+        hdr = QHBoxLayout(banner)
+        hdr.setContentsMargins(12, 8, 12, 8)
+        tl = QVBoxLayout()
+        logo = QLabel()
+        pm = logo_pixmap(180, 57, self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0)
+        if pm is not None:
+            logo.setPixmap(pm)
+        else:
+            logo.setText("VDOT")
+            logo.setObjectName("title")
+        logo.setFixedSize(182, 58)
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setToolTip("%s\nCreated by %s  \u00B7  Build %s" % (APP_TITLE, APP_AUTHOR, BUILD_DATE))
+        hdr.addWidget(logo, 0, Qt.AlignTop)
+        hdr.addSpacing(6)
+        t = QLabel(APP_TITLE)
+        t.setObjectName("title")
+        st = QLabel("%s  \u00B7  Sec. 11.6.4 Embankment  \u00B7  11.6.5 Grading  \u00B7  11.7.6.3 Outlet works  \u00B7  Std. SWM-1 / SWM-DR / PE-1" % REF_MANUAL)
+        st.setObjectName("subtitle")
+        cr = QLabel("Created by <b>%s</b>  \u00B7  Build date %s" % (APP_AUTHOR, BUILD_DATE))
+        cr.setObjectName("subtitle")
+        st.setToolTip(st.text())
+        for lab in (t, st, cr):
+            self._shrinkable(lab)
+        tl.addWidget(t)
+        tl.addWidget(st)
+        tl.addWidget(cr)
+        hdr.addLayout(tl, 1)
+        self.chips = {}
+        for s in (PASS, WARN, FAIL):
+            c = QLabel("0 " + s)
+            c.setObjectName("chip")
+            self.chips[s] = c
+            hdr.addWidget(c)
+        mode = QLabel("  MicroStation connected" if HAVE_MSTN else "  Preview mode (MicroStation not detected)")
+        mode.setStyleSheet("color: %s; font-weight: 600;" % ("#7EE787" if HAVE_MSTN else "#F2C94C"))
+        mode.setToolTip(mode.text().strip())
+        self._shrinkable(mode)
+        hdr.addWidget(mode, 1)
+        self.b_theme = QPushButton()
+        self.b_theme.setObjectName("themeBtn")
+        self.b_theme.setCursor(Qt.PointingHandCursor)
+        self.b_theme.setToolTip("Switch between light and dark mode")
+        self.b_theme.clicked.connect(self.toggle_theme)
+        hdr.addWidget(self.b_theme)
+        root.addWidget(banner)
+
+        split = QSplitter(Qt.Horizontal)
+
+        # ---------------- left: inputs
+        tabs = QTabWidget()
+        # Location inputs are set automatically by the AOI pick; kept (hidden) because the design still reads them
+        self._loc_hidden = self.group("Location", [
+            ("Basin origin X", self.dspin("x0", -1e8, 1e8, 3, 10.0, "ft")),
+            ("Basin origin Y", self.dspin("y0", -1e8, 1e8, 3, 10.0, "ft")),
+            ("Flow axis rotation", self.dspin("rotation", -360, 360, 2, 5.0, "\u00B0")),
+            ("Design-file units", self.combo("units", UNIT_CHOICES)),
+        ])
+        self._loc_hidden.setParent(self)
+        self._loc_hidden.hide()
+        tabs.addTab(self.page([
+            self._ground_group(),
+            self.group("Existing ground (planar)", [
+                ("Ground El. at basin centre", self.dspin("z_eg", -1000, 30000, 2, 0.5, "ft")),
+                ("Ground slope toward outlet", self.dspin("gx", -30, 30, 2, 0.5, "%"), "Positive = ground falls toward the dam / outlet"),
+                ("Cross slope (falls to +Y)", self.dspin("gy", -30, 30, 2, 0.5, "%")),
+            ]),
+        ]), "Site")
+
+        tabs.addTab(self.page([
+            self.group("Basin type & floor", [
+                ("Facility type", self.combo("basin_type", BASIN_TYPES)),
+                ("Bottom length (L)", self.dspin("L", 20, 2000, 1, 5, "ft")),
+                ("Bottom width at outlet", self.dspin("W", 5, 1000, 1, 2, "ft")),
+                ("Inlet / outlet width ratio", self.dspin("inlet_ratio", 0.2, 1.0, 2, 0.05), "Wedge shape - wider at the outlet (Sec. 11.6.5)"),
+                ("Floor corner radius", self.dspin("corner_r", 0.0, 500.0, 1, 1.0, "ft"),
+                 "0 = sharp corners. Radius grows with each offset up the slopes (R + m x h), keeping slopes uniform"),
+                ("Arc segments per corner", self.ispin("corner_seg", 1, 32), "Facets used to approximate each rounded corner"),
+                ("Bottom El. at outlet", self.dspin("z_bot", -1000, 30000, 2, 0.1, "ft")),
+                ("Bottom slope", self.dspin("s_bot", 0.0, 10.0, 2, 0.1, "%"), "Dry basins 0.5% - 2%"),
+                ("Permanent pool El. (wet)", self.dspin("z_pool", -1000, 30000, 2, 0.1, "ft")),
+            ]),
+            self.group("Side slopes", [
+                ("Interior slope", self.dspin("m_in", 1.0, 10.0, 1, 0.5, "H:1V")),
+                ("Exterior slope", self.dspin("m_ex", 1.0, 10.0, 1, 0.5, "H:1V")),
+                self.check("geotech_ok", "Geotechnical / structural approval for slopes steeper than 3:1 (2:1 max)"),
+            ]),
+            self.group("Safety bench", [
+                self.check("bench", "Provide safety bench (ledge)"),
+                ("Bench elevation", self.dspin("z_bench", -1000, 30000, 2, 0.1, "ft")),
+                ("Bench width", self.dspin("bench_w", 2, 30, 1, 1, "ft")),
+            ]),
+        ]), "Basin")
+
+        tabs.addTab(self.page([
+            self.group("Embankment", [
+                ("Top width", self.dspin("top_w", 4, 50, 1, 1, "ft"), "Minimum 10 ft (Sec. 11.6.4)"),
+                ("Top El. override (0 = auto)", self.dspin("z_top_override", 0, 30000, 2, 0.1, "ft"), "Auto = 100-yr WSEL + required freeboard"),
+                self.check("soils_ok", "Fill / foundation soils ML or CL (A-4 or finer) verified"),
+                self.check("stability_ok", "Seepage & slope stability analysis complete (FS \u2265 1.5)"),
+            ]),
+            self.group("Cutoff / core trench", [
+                self.check("trench", "Provide cutoff trench under the embankment centreline"),
+                ("Trench depth", self.dspin("trench_d", 1, 20, 1, 0.5, "ft"), "Undercut minimum 4 ft (Sec. 11.6.4)"),
+                ("Trench bottom width", self.dspin("trench_bw", 2, 20, 1, 0.5, "ft")),
+            ]),
+        ]), "Embankment")
+
+        tabs.addTab(self.page([
+            self.group("Water surface elevations (from routing)", [
+                ("WQ volume WSEL", self.dspin("z_wq", -1000, 30000, 2, 0.1, "ft")),
+                ("Design storm (Q2/Q10) WSEL", self.dspin("z_des", -1000, 30000, 2, 0.1, "ft"), "Storage WSEL used to set the auxiliary spillway crest"),
+                ("100-yr peak WSEL", self.dspin("z_100", -1000, 30000, 2, 0.1, "ft")),
+                ("100-yr peak inflow Q100", self.dspin("q100", 0, 100000, 1, 5, "cfs")),
+            ]),
+            self.group("Emergency (auxiliary) spillway", [
+                self.check("es", "Provide emergency spillway"),
+                self.check("es_full_q100", "Size for full Q100 (principal spillway blocked)"),
+                ("Freeboard with spillway", self.dspin("fb_es", 0.5, 5, 1, 0.5, "ft")),
+                ("Freeboard without spillway", self.dspin("fb_noes", 0.5, 5, 1, 0.5, "ft")),
+                ("Crest El. override (0 = auto)", self.dspin("z_es_override", 0, 30000, 2, 0.1, "ft"), "Auto = design-storm WSEL + 1.0 ft"),
+                ("Bottom width override (0 = auto)", self.dspin("es_w_override", 0, 500, 1, 1, "ft")),
+                ("Minimum bottom width", self.dspin("es_min_w", 4, 100, 1, 1, "ft")),
+                ("Channel side slopes", self.dspin("m_es", 2, 6, 1, 0.5, "H:1V")),
+                ("Location", self.combo("es_side", ["+Y side", "-Y side"])),
+                ("Offset along side (+ = toward outlet)", self.dspin("es_offset", -1000, 1000, 1, 5, "ft"), "Place in natural ground (high side / abutment)"),
+                ("Lining", self.combo("es_lining", ES_LININGS)),
+            ]),
+        ]), "Hydraulics")
+
+        tabs.addTab(self.page([
+            self.group("Riser - VDOT Std. SWM-1", [
+                ("Inside length", self.dspin("riser_li", 2, 12, 2, 0.5, "ft")),
+                ("Inside width", self.dspin("riser_wi", 2, 12, 2, 0.5, "ft")),
+                ("Wall thickness", self.dspin("riser_t", 0.33, 2, 3, 0.083, "ft")),
+                ("Riser crest El.", self.dspin("z_riser", -1000, 30000, 2, 0.1, "ft")),
+                ("Base slab thickness", self.dspin("base_t", 0.5, 5, 2, 0.25, "ft")),
+                ("Base slab projection", self.dspin("base_proj", 0, 5, 2, 0.25, "ft")),
+                ("WQ orifice diameter", self.dspin("wq_orifice_in", 0.5, 24, 2, 0.25, "in")),
+                self.check("trash_rack", "Trash rack at WQ orifice + top grate"),
+            ]),
+            self.group("Barrel - RCP", [
+                ("Pipe material / joints", self.combo("pipe_mat", PIPE_MATERIALS)),
+                ("Inside diameter", self.ispin("barrel_d_in", 12, 108, "in")),
+                ("Invert at riser", self.dspin("inv_in", -1000, 30000, 2, 0.1, "ft")),
+                ("Slope", self.dspin("barrel_s", 0.1, 10, 2, 0.1, "%")),
+                self.check("cradle", "Full-length concrete cradle (Std. SWM-DR)"),
+                ("Cradle side clearance", self.dspin("cradle_side", 0.25, 3, 2, 0.25, "ft")),
+                ("Cradle thickness below pipe", self.dspin("cradle_base", 0.25, 3, 2, 0.25, "ft")),
+            ]),
+            self.group("Seepage control & outlet protection", [
+                ("Seepage control", self.combo("seepage", SEEPAGE_TYPES)),
+                ("Number of collars (0 = auto)", self.ispin("n_collars", 0, 20)),
+                ("Collar projection", self.dspin("collar_p", 0.5, 6, 2, 0.25, "ft")),
+                ("Collar thickness", self.dspin("collar_t", 0.5, 3, 2, 0.25, "ft")),
+                self.check("apron", "Riprap outlet apron + spillway exit apron"),
+                ("Riprap thickness", self.dspin("apron_t", 0.5, 4, 2, 0.25, "ft")),
+            ]),
+        ]), "Outlet Works")
+
+        tabs.addTab(self.page([
+            self.group("Water quality", [
+                self.check("forebay", "Sediment forebay (stone berm at inlet end)"),
+                ("Forebay berm height", self.dspin("fb_berm_h", 0.5, 4, 2, 0.25, "ft")),
+            ]),
+            self.group("Display", [
+                self.check("water", "Model water surfaces (WQ, design, 100-yr, permanent pool)"),
+                self.check("levels_off", "Turn levels off after placing: " + ", ".join(LEVELS_OFF)),
+                self.check("item_type", "Attach item types (library '%s'): '%s' (elevation only) on the proposed contour lines; "
+                           "the WQ / design / 100-yr water surfaces and the cutoff trench get their own types with only their own values" % (ITEM_LIB, CONTOUR_ITEM_TYPE)),
+            ]),
+            self._level_group(),
+            self.group("Proposed contours", [
+                self.check("contours", "Create proposed-grade contours with elevation labels"),
+                ("Contour interval", self.dspin("ct_int", 0.1, 10.0, 2, 0.5, "ft")),
+                ("Major contour every", self.ispin("ct_major", 1, 20), "Major contours are labeled; all contours are ByLevel on %s" % LV_PROP),
+                ("Labels", self.combo("ct_label", CT_LABEL_MODES)),
+                ("Text height", self.dspin("ct_text_h", 0.1, 50.0, 2, 0.5, "ft"), "e.g. 2 ft reads at 1\" = 20' ~ 0.1\" plotted"),
+                ("Label spacing", self.dspin("ct_label_sp", 10.0, 2000.0, 0, 10.0, "ft"), "Distance between repeated labels on one contour"),
+                self.check("ct_exist", "Existing-ground contours within the basin footprint (%s, needs contours in file TIN)" % LV_EXIST),
+            ]),
+            self.group("Calculation table", [
+                ("Table text height", self.dspin("tbl_text_h", 0.1, 50.0, 2, 0.5, "ft"), "Body text height; the table scales with it (level %s)" % LV_TEXT),
+                self.check("tbl_checks", "Include VDOT compliance checks"),
+                self.check("tbl_storage", "Include stage-storage table"),
+            ]),
+        ]), "Options")
+        tabs.setMinimumWidth(360)
+        self._style_tabs(tabs)
+        split.addWidget(tabs)
+
+        # ---------------- right: results
+        right = QTabWidget()
+        self.plan = PreviewWidget("plan")
+        self.sect = PreviewWidget("section")
+        self.dimplan = PreviewWidget("dims")
+        right.addTab(self.plan, "Preview")
+        right.addTab(self.sect, "Cross Section")
+        dv = QWidget()
+        dvl = QVBoxLayout(dv)
+        dvl.setContentsMargins(4, 4, 4, 4)
+        dsp = QSplitter(Qt.Horizontal)
+        dsp.addWidget(self.dimplan)
+        self.dimtab = QTableWidget(0, 3)
+        self.dimtab.setHorizontalHeaderLabels(["Dimension", "Length (ft)", "Width (ft)"])
+        self.dimtab.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.dimtab.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.dimtab.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.dimtab.verticalHeader().setVisible(False)
+        self.dimtab.verticalHeader().setDefaultSectionSize(30)
+        self.dimtab.setWordWrap(False)
+        self.dimtab.setMinimumWidth(300)
+        self.dimtab.setEditTriggers(QTableWidget.DoubleClicked | QTableWidget.EditKeyPressed | QTableWidget.AnyKeyPressed)
+        self.dimtab.itemChanged.connect(self._dim_edited)
+        self._dim_filling = False
+        dimbox = QWidget()
+        dbl = QVBoxLayout(dimbox)
+        dbl.setContentsMargins(0, 0, 0, 0)
+        dbl.setSpacing(2)
+        self.dimhint = QLabel("\u270E  Double-click a highlighted value to edit it. Bottom / Top of embankment / Crest / Overall "
+                              "sizes solve the basin floor length (L) and outlet width (W); top width, bench and radii update their inputs.")
+        self.dimhint.setWordWrap(True)
+        self._themed.append((self.dimhint, "#8B949E"))
+        dbl.addWidget(self.dimhint)
+        dbl.addWidget(self.dimtab)
+        dsp.addWidget(dimbox)
+        dsp.setStretchFactor(0, 3)
+        dsp.setStretchFactor(1, 2)
+        dsp.setChildrenCollapsible(False)
+        dvl.addWidget(dsp)
+        right.addTab(dv, "Dimensions")
+        self.compliance = QTextBrowser()
+        self.compliance.setOpenExternalLinks(False)
+        right.addTab(self.compliance, "Compliance")
+        self.summary = QTableWidget(0, 2)
+        self.summary.setHorizontalHeaderLabels(["Item", "Value"])
+        self.summary.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.summary.horizontalHeader().setStretchLastSection(True)
+        self.summary.verticalHeader().setVisible(False)
+        self.summary.setEditTriggers(QTableWidget.NoEditTriggers)
+        right.addTab(self.summary, "Summary")
+        self.storage = QTableWidget(0, 3)
+        self.storage.setHorizontalHeaderLabels(["Elevation (ft)", "Area (sf)", "Storage (cf)"])
+        self.storage.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.storage.verticalHeader().setVisible(False)
+        self.storage.setEditTriggers(QTableWidget.NoEditTriggers)
+        right.addTab(self.storage, "Stage-Storage")
+        self.tblprev = TablePreview()
+        right.addTab(self.tblprev, "Calc Table")
+        self._style_tabs(right)
+        split.addWidget(right)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        split.setSizes([560, 940])
+        root.addWidget(split, 1)
+
+        # ---------------- footer
+        ft = QHBoxLayout()
+        self.status = QLabel("")
+        self._scol(self.status, "#8B949E")
+        ft.addWidget(self.status, 1)
+        b_rep = QPushButton("Export Report\u2026")
+        b_rep.clicked.connect(self.export_report)
+        self.b_tbl = QPushButton("\u25A6  Place Calc Table")
+        self.b_tbl.setToolTip("Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)")
+        self.b_tbl.clicked.connect(self.place_table)
+        self.b_tbl.setEnabled(HAVE_MSTN)
+        b_undo = QPushButton("Remove Last")
+        b_undo.setToolTip("Remove the last basin or calculation table that was placed")
+        b_undo.setObjectName("danger")
+        b_undo.clicked.connect(self.remove_last)
+        self.b_gen = QPushButton("Generate 3D Basin")
+        self.b_gen.setObjectName("primary")
+        self.b_gen.clicked.connect(self.generate)
+        self.b_gen.setEnabled(HAVE_MSTN)
+        b_close = QPushButton("Close")
+        b_close.clicked.connect(self.close)
+        for b in (b_rep, self.b_tbl, b_undo, self.b_gen, b_close):
+            ft.addWidget(b)
+        ft.addWidget(QSizeGrip(self), 0, Qt.AlignBottom | Qt.AlignRight)
+        root.addLayout(ft)
+        self._shrinkable(self.status)
+
+    # -------------------------------------------------------------- theme
+    def _scol(self, lab, hexcol):
+        """Colour a label's text with a theme-aware colour (re-applied on theme change)."""
+        self._themed = [(l, h) for (l, h) in self._themed if l is not lab] + [(lab, hexcol)]
+        lab.setStyleSheet("color: %s;" % tc(hexcol))
+
+    @staticmethod
+    def _shrinkable(lab):
+        # Long single-line labels must not set the window's minimum width; they clip instead
+        lab.setSizePolicy(QSizePolicy.Ignored, lab.sizePolicy().verticalPolicy())
+        lab.setMinimumWidth(0)
+
+    def _restore_geometry(self):
+        """Restore the last window size/position, clamped to the screen it lands on; else 90% of the screen."""
+        scr = QApplication.primaryScreen()
+        avail = scr.availableGeometry() if scr else None
+        geo = None
+        try:
+            geo = QSettings("VDOT", "SWM_Basin_Generator").value("geometry")
+        except Exception:
+            geo = None
+        if geo is not None and self.restoreGeometry(geo):
+            s = QApplication.screenAt(self.frameGeometry().center()) if hasattr(QApplication, "screenAt") else scr
+            if s is not None:
+                a = s.availableGeometry()
+                w = min(self.width(), a.width() - 20)
+                h = min(self.height(), a.height() - 40)
+                self.resize(max(w, self.minimumWidth()), max(h, self.minimumHeight()))
+                return
+        if avail is not None:
+            w = min(1600, int(avail.width() * 0.9))
+            h = min(980, int(avail.height() * 0.9))
+            self.resize(w, h)
+            self.move(avail.x() + (avail.width() - w) // 2, avail.y() + (avail.height() - h) // 2)
+
+    def closeEvent(self, ev):
+        try:
+            QSettings("VDOT", "SWM_Basin_Generator").setValue("geometry", self.saveGeometry())
+        except Exception:
+            pass
+        super(MainWindow, self).closeEvent(ev)
+
+    @staticmethod
+    def _style_tabs(tw):
+        # Size tabs with the same semibold font they are drawn with so labels are never clipped
+        bar = tw.tabBar()
+        f = QFont("Segoe UI", 10)
+        f.setWeight(QFont.DemiBold)
+        bar.setFont(f)
+        bar.setElideMode(Qt.ElideNone)
+        bar.setUsesScrollButtons(True)
+        bar.setExpanding(False)
+        tw.setDocumentMode(False)
+
+    def apply_theme(self):
+        self.setStyleSheet(theme_qss())
+        for s, c in self.chips.items():
+            fg, bg = (tc(x) for x in STATUS_COLORS[s])
+            c.setStyleSheet("QLabel#chip { color: %s; background: %s; border: 1px solid %s; }" % (fg, bg, fg))
+        for (lab, h) in self._themed:
+            lab.setStyleSheet("color: %s;" % tc(h))
+        self.b_theme.setText("\u2600  Light mode" if is_dark() else "\u263E  Dark mode")
+        self.recompute()
+
+    def toggle_theme(self):
+        THEME["mode"] = "light" if is_dark() else "dark"
+        save_theme()
+        self.apply_theme()
+
+    # -------------------------------------------------------------- logic
+    def schedule(self, *a):
+        self._timer.start(150)
+
+    def values(self):
+        out = {}
+        for k, wd in self.w.items():
+            if isinstance(wd, QDoubleSpinBox):
+                out[k] = wd.value()
+            elif isinstance(wd, QSpinBox):
+                out[k] = int(wd.value())
+            elif isinstance(wd, QComboBox):
+                out[k] = wd.currentText()
+            elif isinstance(wd, QCheckBox):
+                out[k] = wd.isChecked()
+            elif isinstance(wd, QLineEdit):
+                out[k] = wd.text()
+        return out
+
+    # -------------------------------------------------------------- ground from contours
+    def _level_group(self):
+        """Live on/off switches for the levels that are turned off after placing."""
+        self.lvl_checks = {}
+        rows = []
+        for nm in LEVELS_OFF:
+            cb = QCheckBox("%s  \u2014  %s" % (nm, SWM_LEVELS.get(nm, ((), 0, ""))[2]))
+            cb.setChecked(True)
+            cb.setEnabled(HAVE_MSTN)
+            cb.toggled.connect(lambda on, n=nm: self._toggle_levels([n], on))
+            self.lvl_checks[nm] = cb
+            rows.append(cb)
+        b_on = QPushButton("All levels on")
+        b_off = QPushButton("All levels off")
+        b_on.clicked.connect(lambda: self._toggle_levels(LEVELS_OFF, True, sync=True))
+        b_off.clicked.connect(lambda: self._toggle_levels(LEVELS_OFF, False, sync=True))
+        for b in (b_on, b_off):
+            b.setEnabled(HAVE_MSTN)
+        bw = QWidget()
+        bl = QHBoxLayout(bw)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.addWidget(b_on)
+        bl.addWidget(b_off)
+        bl.addStretch(1)
+        rows.append(bw)
+        self._read_level_display()
+        return self.group("Level display (in MicroStation)", rows)
+
+    def _read_level_display(self):
+        if not HAVE_MSTN:
+            return
+        try:
+            lc = ISessionMgr.GetActiveDgnFile().GetLevelCache()
+            for nm, cb in self.lvl_checks.items():
+                lh = lc.GetLevelByName(nm)
+                cb.blockSignals(True)
+                cb.setChecked(bool(lh.GetDisplay()) if lh.IsValid() else True)
+                cb.blockSignals(False)
+        except Exception:
+            pass
+
+    def _sync_level_checks(self, on, names=None):
+        for nm in (names or LEVELS_OFF):
+            cb = self.lvl_checks.get(nm)
+            if cb is not None:
+                cb.blockSignals(True)
+                cb.setChecked(bool(on))
+                cb.blockSignals(False)
+
+    def _toggle_levels(self, names, on, sync=False):
+        if not HAVE_MSTN:
+            return
+        try:
+            lc = ISessionMgr.GetActiveDgnFile().GetLevelCache()
+            n = 0
+            for nm in names:
+                lh = lc.GetLevelByName(nm)
+                if lh.IsValid():
+                    EditLevelHandle(lh).SetDisplay(bool(on))
+                    n += 1
+            if n:
+                lc.Write()
+                try:
+                    PyCadInputQueue.SendKeyin("UPDATE VIEW EXTENDED")
+                except Exception:
+                    pass
+            if sync:
+                self._sync_level_checks(on, names)
+            self._scol(self.status, "#3FB950" if n else "#D29922")
+            self.status.setText("%s turned %s." % (", ".join(names), "on" if on else "off") if n else
+                                "Level(s) not in this file yet \u2014 generate a basin first.")
+        except Exception as ex:
+            self._scol(self.status, "#F85149")
+            self.status.setText("Level display change failed: %s" % ex)
+
+    def _ground_group(self):
+        cb = self.combo("ground_src", GROUND_SOURCES)
+        le = QLineEdit(DEFAULTS["cont_filter"])
+        le.setPlaceholderText("blank = any constant-elevation linework")
+        self.w["cont_filter"] = le
+        self.b_pick = QPushButton("\u2316  Pick AOI Shape && Read Contours")
+        self.b_pick.setObjectName("primary")
+        self.b_pick.clicked.connect(self.pick_aoi)
+        self.b_pick.setEnabled(HAVE_MSTN)
+        self.tin_info = QLabel("No contours loaded." if HAVE_MSTN else "Requires MicroStation.")
+        self.tin_info.setWordWrap(True)
+        self._scol(self.tin_info, "#8B949E")
+        return self.group("Existing ground from contours (TIN)", [
+            ("Ground source", cb, "Contours in file = triangulate contour linework inside the picked area-of-interest shape"),
+            ("Contour level contains", le, "Case-insensitive level-name filter (e.g. CONT matches TOPO-CONTOUR-MAJOR). "
+                                          "Active model and displayed references are searched; terrain models "
+                                          "(Scalable Mesh / civil) are always read from their displayed contours."),
+            ("AOI buffer", self.dspin("aoi_buffer", 0, 2000, 1, 10, "ft"), "Contours this far outside the shape are also used so catch slopes stay on the TIN"),
+            ("Contour vertex spacing", self.dspin("cont_spacing", 1, 50, 1, 1, "ft"), "Contours are resampled at this spacing before triangulation"),
+            ("", self.check("aoi_place", "Centre in shape, align to long axis (outlet downhill)")),
+            ("Terrain model Z", self.combo("terrain_z", TERRAIN_Z_MODES),
+             "As displayed = basin is built on the contours exactly where they appear in the view. "
+             "Auto-correct = rescale a Scalable Mesh whose Z is stored in feet inside a metre mesh (shown 3.28x too high) "
+             "to its true elevation; the basin will then sit below the displayed contours."),
+            ("", self.b_pick),
+            ("", self.tin_info),
+        ])
+
+    def pick_aoi(self):
+        if not HAVE_MSTN:
+            return
+        try:
+            gr = MstnGround(self.values()["units"])
+        except Exception as ex:
+            QMessageBox.warning(self, APP_TITLE, str(ex))
+            return
+        poly = gr.shape_from_selection()
+        if poly:
+            self.status.setText("Using the selected closed shape as the area of interest\u2026")
+            QTimer.singleShot(0, lambda: self._load_ground(poly))
+            return
+
+        def on_pick(eh):
+            if isinstance(eh, Exception):
+                QTimer.singleShot(0, lambda: self._pick_failed(str(eh)))
+                return
+            try:
+                pl = gr.shape_from_handle(eh)
+            except Exception as ex:
+                pl, err = None, str(ex)
+            else:
+                err = "The picked element is not a closed shape."
+            if pl:
+                QTimer.singleShot(0, lambda: self._load_ground(pl))
+            else:
+                QTimer.singleShot(0, lambda: self._pick_failed(err))
+        try:
+            self._pick_tool = ShapePickTool(0, on_pick)
+            self._pick_tool.InstallTool()
+        except Exception as ex:
+            self._pick_failed("Could not start the pick tool: %s" % ex)
+            return
+        self._scol(self.status, "#39C5CF")
+        self.status.setText("Pick the area-of-interest shape in a view (reset to cancel)\u2026")
+        try:
+            NotificationManager.OutputPrompt("Identify closed AOI shape for SWM basin")
+        except Exception:
+            pass
+
+    def _pick_failed(self, msg):
+        self._scol(self.status, "#F85149")
+        self.status.setText("AOI pick: %s" % msg)
+
+    def _load_ground(self, poly):
+        vals = self.values()
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            gr = MstnGround(vals["units"])
+            gr.terrain_unit_fix = vals.get("terrain_z", "").startswith("Auto")
+            cont, st = gr.read_contours(poly, vals["cont_filter"], vals["aoi_buffer"], vals["cont_spacing"])
+            npts = sum(len(c) for c in cont)
+            if npts < 3:
+                raise ValueError("No contour linework found on levels containing '%s' (and no terrain model) within "
+                                 "%.0f ft of the shape (searched %d model(s)/reference(s))."
+                                 % (vals["cont_filter"], vals["aoi_buffer"], st["models"]))
+            lv = ", ".join(st["levels"][:4]) + (" \u2026" if len(st["levels"]) > 4 else "")
+            zs = st.get("terrain_zscale", 1.0)
+            zd = st.get("terrain_zscale_detected", 1.0)
+            if abs(zs - 1.0) > 1e-9:
+                lv += " (terrain Z \u00D7%.4f unit fix)" % zs
+            elif abs(zd - 1.0) > 1e-9:
+                lv += " (terrain Z as displayed; true El. \u2248 \u00D7%.4f)" % zd
+            tin = GroundTIN(cont, aoi=poly, source="levels: " + lv)
+        except Exception as ex:
+            QApplication.restoreOverrideCursor()
+            self._pick_failed(str(ex))
+            QMessageBox.warning(self, APP_TITLE, str(ex))
+            return
+        QApplication.restoreOverrideCursor()
+        self.tin = tin
+        area, (cx, cy) = poly_area_centroid(poly)
+        self.aoi_area = abs(area)
+        self._scol(self.tin_info, "#3FB950")
+        self.tin_info.setText("%d contour elements \u2192 %d TIN points (%d triangles), El. %.2f \u2013 %.2f\n"
+                              "AOI %.2f ac  \u00B7  %s" % (st["elements"], tin.n_pts, len(tin.tris), tin.zmin, tin.zmax,
+                                                         abs(area) / 43560.0, tin.source))
+        widgets = [self.w[k] for k in ["ground_src", "x0", "y0", "rotation"]]
+        for wd in widgets:
+            wd.blockSignals(True)
+        self.w["ground_src"].setCurrentText(GROUND_SOURCES[1])
+        if vals["aoi_place"]:
+            ang, _, _ = min_area_rect_axis(poly)
+            a = math.radians(ang)
+            half = 0.3 * max(vals["L"], 20.0)
+            za = tin.z(cx + half * math.cos(a), cy + half * math.sin(a))
+            zb = tin.z(cx - half * math.cos(a), cy - half * math.sin(a))
+            if za > zb:
+                ang += 180.0       # local +X (outlet / dam) points downhill
+            ang = (ang + 180.0) % 360.0 - 180.0
+            self.w["x0"].setValue(cx)
+            self.w["y0"].setValue(cy)
+            self.w["rotation"].setValue(ang)
+        for wd in widgets:
+            wd.blockSignals(False)
+        x0, y0 = self.w["x0"].value(), self.w["y0"].value()
+        zc = tin.z(x0, y0)
+        dz = round(zc - self.w["z_eg"].value(), 2)
+        if abs(dz) >= 0.05:
+            msg = ("Existing ground at the basin centre is El. %.2f (TIN); the design elevations are set up for "
+                   "El. %.2f.\n\nShift all design elevations (floor, bench, pool, WQ, design, Q100, riser, "
+                   "barrel invert and any overrides) by %+.2f ft?" % (zc, self.w["z_eg"].value(), dz))
+            if QMessageBox.question(self, APP_TITLE, msg) == QMessageBox.Yes:
+                for k in ELEV_KEYS:
+                    wd = self.w.get(k)
+                    if wd is None or (k.endswith("_override") and wd.value() <= 0):
+                        continue
+                    wd.blockSignals(True)
+                    wd.setValue(wd.value() + dz)
+                    wd.blockSignals(False)
+                self.w["z_eg"].blockSignals(True)
+                self.w["z_eg"].setValue(zc)
+                self.w["z_eg"].blockSignals(False)
+        self.recompute()
+        self._scol(self.status, "#3FB950")
+        self.status.setText("Ground TIN loaded from %d contour elements; basin graded to the contours." % st["elements"])
+
+    def recompute(self):
+        vals = self.values()
+        wet = vals["basin_type"].startswith("Wet")
+        self.w["z_pool"].setEnabled(wet)
+        for k in ("z_bench", "bench_w"):
+            self.w[k].setEnabled(vals["bench"])
+        for k in ("es_full_q100", "fb_es", "z_es_override", "es_w_override", "es_min_w", "m_es", "es_side", "es_offset", "es_lining"):
+            self.w[k].setEnabled(vals["es"])
+        self.w["fb_noes"].setEnabled(not vals["es"])
+        anti = vals["seepage"].startswith("Anti")
+        for k in ("n_collars", "collar_p", "collar_t"):
+            self.w[k].setEnabled(anti)
+        use_tin = vals["ground_src"].startswith("Contours") and self.tin is not None
+        for k in ("z_eg", "gx", "gy"):
+            self.w[k].setEnabled(not use_tin)
+        try:
+            d = BasinDesign(vals, self.tin)
+        except Exception as ex:
+            self.design = None
+            self.status.setText("Geometry error: %s" % ex)
+            self._scol(self.status, "#F85149")
+            self.b_gen.setEnabled(False)
+            self.b_tbl.setEnabled(False)
+            self.tblprev.set_design(None)
+            return
+        self.design = d
+        self.b_gen.setEnabled(HAVE_MSTN)
+        self.b_tbl.setEnabled(HAVE_MSTN)
+        self.tblprev.set_design(d)
+        self.plan.set_design(d)
+        self.sect.set_design(d)
+        self.dimplan.set_design(d)
+        self._fill_dims(d)
+        self._fill_compliance(d)
+        self._fill_tables(d)
+        cnt = {s: sum(1 for c in d.checks if c[0] == s) for s in (PASS, WARN, FAIL)}
+        for s, c in self.chips.items():
+            c.setText("%d %s" % (cnt[s], s))
+        self._scol(self.status, "#8B949E")
+        self.status.setText("Top %.2f  \u00B7  Q100 %.2f  \u00B7  Aux. spillway %s  \u00B7  100-yr storage %.2f ac-ft  \u00B7  Cut %.0f CY / Fill %.0f CY" % (
+            d.z_top, d.p["z_100"], ("%.2f x %.0f ft" % (d.z_sp, d.r["es_B"])) if d.z_sp is not None else "none",
+            d.r["V_100"] / 43560.0, d.r["cut_cy"], d.r["fill_cy"]))
+
+    def _fill_compliance(self, d):
+        html = ["<div style='font-family:Segoe UI; font-size:10pt;'>"]
+        order = {FAIL: 0, WARN: 1, PASS: 2, INFO: 3}
+        for (s, title, detail, ref) in sorted(d.checks, key=lambda c: order[c[0]]):
+            fg, bg = (tc(x) for x in STATUS_COLORS[s])
+            html.append(
+                "<table width='100%%' cellspacing='0' cellpadding='6' style='background:%s; margin-bottom:6px; border-left:3px solid %s;'>"
+                "<tr><td width='58' valign='top'><span style='color:%s; font-weight:700;'>%s</span></td>"
+                "<td><span style='color:%s; font-weight:600;'>%s</span><br>"
+                "<span style='color:%s;'>%s</span><br><span style='color:%s; font-size:8.5pt;'>%s</span></td></tr></table>"
+                % (tc("#161B22"), fg, fg, s, tc("#F0F6FC"), title, tc("#C9D1D9"), detail, tc("#6E7681"), ref))
+        html.append("<p style='color:" + tc("#6E7681") + "; font-size:8.5pt;'>Concept-level checks. Final design requires reservoir routing, "
+                    "seepage / slope-stability analysis, structural design and approval by VDOT / DEQ.</p></div>")
+        self.compliance.setHtml("".join(html))
+
+    def _fill_tables(self, d):
+        rows = d.summary_rows()
+        self.summary.setRowCount(len(rows))
+        for i, (a, b) in enumerate(rows):
+            self.summary.setItem(i, 0, QTableWidgetItem(a))
+            self.summary.setItem(i, 1, QTableWidgetItem(b))
+        ss = d.r["stage_storage"]
+        self.storage.setRowCount(len(ss))
+        for i, (z, a, v) in enumerate(ss):
+            for j, txt in enumerate(("%.2f" % z, "%.0f" % a, "%.0f" % v)):
+                it = QTableWidgetItem(txt)
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.storage.setItem(i, j, it)
+
+    DIM_RINGS = (("Bottom (floor)", "R0"), ("Top of emb. (inside)", "R_top_in"),
+                 ("Crest (outside)", "crest_out"), ("Overall (outside toe)", "toe"))
+
+    def _fill_dims(self, d):
+        bb = PreviewWidget._bbox
+        rows = []   # (label, (text, edit-key) for length col, (text, edit-key) for width col)
+        for name, attr in self.DIM_RINGS:
+            x0, y0, x1, y1 = bb(getattr(d, attr))
+            rows.append((name, ("%.1f" % (x1 - x0), (attr, "L")), ("%.1f" % (y1 - y0), (attr, "W"))))
+        rows.append(("Top width (crest berm)", ("", None), ("%.1f" % d.p["top_w"], ("top_w", None))))
+        if d.has_bench:
+            rows.append(("Bench width", ("", None), ("%.1f" % d.p["bench_w"], ("bench_w", None))))
+            rows.append(("Bench elevation", ("", None), ("%.2f" % d.z_bench, ("z_bench", None))))
+        rf = float(d.r.get("corner_r", 0.0) or 0.0)
+        if rf > 0.05 or d.p["corner_r"] > 0:
+            rows.append(("Corner R - floor", ("R %.1f" % rf, ("r_floor", None)), ("", None)))
+            rows.append(("Corner R - top of emb.",
+                         ("R %.1f" % (rf + d.p["m_in"] * (d.z_top - d.z_out)), ("r_top", None)), ("", None)))
+        rows.append(("Depth (floor to top)", ("", None), ("%.2f" % (d.z_top - d.z_out), None)))
+        ed_bg = QColor(tc("#1F6FEB"))
+        ed_bg.setAlpha(40 if is_dark() else 28)
+        ed_fg = QColor(tc(DIM_COLOR))
+        self._dim_filling = True
+        try:
+            self.dimtab.setRowCount(len(rows))
+            for i, (name, c1, c2) in enumerate(rows):
+                it = QTableWidgetItem(name)
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                self.dimtab.setItem(i, 0, it)
+                for j, (txt, key) in ((1, c1), (2, c2)):
+                    it = QTableWidgetItem(txt)
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    if key is None:
+                        it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    else:
+                        it.setData(Qt.UserRole, key)
+                        it.setBackground(QBrush(ed_bg))
+                        it.setForeground(QBrush(ed_fg))
+                        f = it.font()
+                        f.setBold(True)
+                        it.setFont(f)
+                        it.setToolTip("Double-click to edit")
+                    self.dimtab.setItem(i, j, it)
+        finally:
+            self._dim_filling = False
+
+    def _dim_edited(self, it):
+        if self._dim_filling or self.design is None:
+            return
+        key = it.data(Qt.UserRole)
+        if not key:
+            return
+        try:
+            t = float(re.sub(r"[^0-9.\-]", "", it.text()))
+        except ValueError:
+            self.recompute()
+            return
+        target, axis = key
+        d = self.design
+        if target in ("top_w", "bench_w", "z_bench"):
+            self.w[target].setValue(t)
+        elif target == "r_floor":
+            self.w["corner_r"].setValue(max(0.0, t))
+        elif target == "r_top":
+            self.w["corner_r"].setValue(max(0.0, t - d.p["m_in"] * (d.z_top - d.z_out)))
+        else:
+            v = self._solve_dim(target, axis, t)
+            if v is not None:
+                self.w[axis].setValue(v)
+        # refresh immediately so the table never shows the typed-but-unapplied value
+        QTimer.singleShot(0, self.recompute)
+
+    def _solve_dim(self, attr, axis, target):
+        """Find L or W so the bounding-box length/width of ring `attr` equals target (secant iteration)."""
+        sb = self.w[axis]
+        lo, hi = sb.minimum(), sb.maximum()
+        vals = self.values()
+        idx = 0 if axis == "L" else 1
+
+        def meas(v):
+            vv = dict(vals)
+            vv[axis] = v
+            x0, y0, x1, y1 = PreviewWidget._bbox(getattr(BasinDesign(vv, self.tin), attr))
+            return (x1 - x0, y1 - y0)[idx]
+
+        try:
+            v0 = vals[axis]
+            m0 = meas(v0)
+            v1 = min(hi, max(lo, v0 + (target - m0)))
+            for _ in range(8):
+                m1 = meas(v1)
+                if abs(m1 - target) < 0.02:
+                    break
+                slope = (m1 - m0) / (v1 - v0) if abs(v1 - v0) > 1e-9 else 1.0
+                if abs(slope) < 1e-6:
+                    slope = 1.0
+                v0, m0 = v1, m1
+                v1 = min(hi, max(lo, v1 + (target - m1) / slope))
+            return round(v1, sb.decimals())
+        except Exception as ex:
+            self.status.setText("Could not solve %s for %.1f ft: %s" % (axis, target, ex))
+            self._scol(self.status, "#F85149")
+            return None
+    def generate(self):
+        d = self.design
+        if d is None or not HAVE_MSTN:
+            return
+        fails = [c for c in d.checks if c[0] == FAIL]
+        if fails:
+            msg = "The design has %d FAILED check(s):\n\n%s\n\nGenerate the 3D model anyway (concept only)?" % (
+                len(fails), "\n".join(" \u2022 %s" % c[1] for c in fails))
+            if QMessageBox.question(self, APP_TITLE, msg) != QMessageBox.Yes:
+                return
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            parts = d.build_parts()
+            writer = MstnWriter(d.p["units"])
+            gg = int(time.time()) % 2000000000
+            self.last_basin_id = "SWM-%d" % gg
+            if d.p["item_type"]:
+                writer.item_data = d.item_data("SWM-%d" % gg)
+                writer.water_data = d.water_items()
+                if self.aoi_area:
+                    writer.item_data["AOI_Area_sf"] = round(self.aoi_area, 1)
+                    writer.item_data["AOI_Area_ac"] = round(self.aoi_area / 43560.0, 4)
+            ids = writer.write(parts, d.p["x0"], d.p["y0"], d.p["rotation"], gg)
+            n_ct = 0
+            if d.p["contours"]:
+                lines, labels = d.contour_annotation()
+                cids = writer.write_contours(lines, labels, d.p["x0"], d.p["y0"], d.p["rotation"], gg, d.p["ct_text_h"])
+                n_ct = len(cids)
+                ids = ids + cids
+            if d.p.get("ct_exist") and d.tin is not None:
+                eids = writer.write_contours(d.existing_contours(), [], d.p["x0"], d.p["y0"], d.p["rotation"],
+                                             gg, d.p["ct_text_h"], level_key="SWM-Contour-Existing")
+                n_ct += len(eids)
+                ids = ids + eids
+            self.history.append(ids)
+            n_off = 0
+            if d.p["levels_off"]:
+                try:
+                    n_off = writer.set_levels_display(LEVELS_OFF, False)
+                except Exception:
+                    n_off = -1
+                if n_off > 0:
+                    self._sync_level_checks(False)
+            nf = sum(len(pt.faces) for pt in parts)
+            extra = []
+            if n_ct:
+                extra.append("%d contour lines/labels" % n_ct)
+            if n_off > 0:
+                extra.append("%d levels turned off" % n_off)
+            elif n_off < 0:
+                extra.append("could not turn levels off")
+            if d.p["item_type"]:
+                extra.append("item types on %d elements (contours, trench, water surfaces)" % writer.item_ok)
+            self.status.setText("Created %d elements (%d faces) on HYD_SWM_* levels (ByLevel), graphic group %d%s." %
+                                (len(ids), nf, gg, ("; " + "; ".join(extra)) if extra else ""))
+            self._scol(self.status, "#3FB950" if writer.item_errors == 0 else "#D29922")
+            try:
+                MessageCenter.ShowInfoMessage("VDOT SWM basin created: %d elements" % len(ids), "", False)
+                PyCadInputQueue.SendKeyin("FIT VIEW EXTENDED")
+            except Exception:
+                pass
+        except Exception as ex:
+            self.status.setText("Generation failed: %s" % ex)
+            self._scol(self.status, "#F85149")
+            try:
+                MessageCenter.ShowErrorMessage("SWM basin generation failed", str(ex), False)
+            except Exception:
+                pass
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def place_table(self):
+        d = self.design
+        if d is None or not HAVE_MSTN:
+            return
+
+        def on_pick(pt):
+            QTimer.singleShot(0, lambda: self._write_table(d, pt))
+        try:
+            self._pt_tool = PointPickTool(on_pick, "Calc table: enter upper-left corner (reset to cancel)")
+            self._pt_tool.InstallTool()
+        except Exception as ex:
+            self._scol(self.status, "#F85149")
+            self.status.setText("Could not start the placement tool: %s" % ex)
+            return
+        self._scol(self.status, "#39C5CF")
+        self.status.setText("Pick the upper-left corner of the calculation table in a view (reset to cancel)\u2026")
+
+    def _write_table(self, d, pt):
+        self._pt_tool = None
+        if pt is None:
+            self._scol(self.status, "#8B949E")
+            self.status.setText("Calculation table placement cancelled.")
+            return
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            writer = MstnWriter(d.p["units"])
+            k, go = writer.k, writer.go
+            # A 3D view data point lands on the view's active depth, which can be anywhere (even the design-plane
+            # limit), so ignore the picked Z and place the table at the basin's top-of-embankment elevation.
+            X0, Y0 = (pt[0] - go.x) / k, (pt[1] - go.y) / k
+            Z0 = float(getattr(d, "z_top", 0.0) or 0.0)
+            prims, W, H = calc_table_layout(d, self.last_basin_id)
+            h = max(float(d.p["tbl_text_h"]), 0.01)
+            gg = (int(time.time()) + 1) % 2000000000
+            ids = writer.write_table(prims, X0, Y0, Z0, h, gg)
+            self.history.append(ids)
+            self._scol(self.status, "#3FB950")
+            self.status.setText("Calculation table placed: %d elements, %.0f x %.0f ft on level %s (graphic group %d)." %
+                                (len(ids), W * h, H * h, TBL_LEVEL, gg))
+            try:
+                MessageCenter.ShowInfoMessage("SWM calculation table placed (%d elements)" % len(ids), "", False)
+                PyCadInputQueue.SendKeyin("UPDATE VIEW EXTENDED")
+            except Exception:
+                pass
+        except Exception as ex:
+            self._scol(self.status, "#F85149")
+            self.status.setText("Table placement failed: %s" % ex)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def remove_last(self):
+        if not self.history or not HAVE_MSTN:
+            self.status.setText("Nothing to remove.")
+            return
+        ids = self.history.pop()
+        n = MstnWriter(self.values()["units"]).delete(ids)
+        self.status.setText("Removed %d elements of the last placement." % n)
+
+    def export_report(self):
+        d = self.design
+        if d is None:
+            return
+        fn, _ = QFileDialog.getSaveFileName(self, "Save design report", "SWM_Basin_Report.html", "HTML (*.html)")
+        if not fn:
+            return
+        h = ["<html><head><meta charset='utf-8'><title>%s</title>"
+             "<style>body{font-family:Segoe UI,Arial;margin:24px;color:#1F2328}table{border-collapse:collapse;margin-bottom:18px}"
+             "td,th{border:1px solid #D0D7DE;padding:4px 8px;text-align:left}th{background:#F6F8FA}"
+             ".PASS{color:#1A7F37;font-weight:700}.WARN{color:#9A6700;font-weight:700}.FAIL{color:#CF222E;font-weight:700}.INFO{color:#0969DA;font-weight:700}</style></head><body>" % APP_TITLE,
+             "<h1>%s</h1><p>%s &middot; generated %s<br>Created by %s &middot; build %s</p>" % (APP_TITLE, REF_MANUAL, datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), APP_AUTHOR, BUILD_DATE),
+             "<h2>Compliance</h2><table><tr><th>Status</th><th>Criterion</th><th>Result</th><th>Reference</th></tr>"]
+        for s, t, de, rf in d.checks:
+            h.append("<tr><td class='%s'>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (s, s, t, de, rf))
+        h.append("</table><h2>Summary</h2><table>")
+        for a, b in d.summary_rows():
+            h.append("<tr><th>%s</th><td>%s</td></tr>" % (a, b))
+        h.append("</table><h2>Inputs</h2><table>")
+        for k in sorted(d.p):
+            h.append("<tr><th>%s</th><td>%s</td></tr>" % (k, d.p[k]))
+        h.append("</table><h2>Stage-storage</h2><table><tr><th>Elev. (ft)</th><th>Area (sf)</th><th>Storage (cf)</th></tr>")
+        for z, a, v in d.r["stage_storage"]:
+            h.append("<tr><td>%.2f</td><td>%.0f</td><td>%.0f</td></tr>" % (z, a, v))
+        h.append("</table><p><i>Concept-level design aid. Final design requires routing, geotechnical analyses and agency review.</i></p></body></html>")
+        with open(fn, "w", encoding="utf-8") as fh:
+            fh.write("".join(h))
+        self.status.setText("Report saved: %s" % fn)
+
+
+# ==========================================================================
+#  Entry point
+# ==========================================================================
+def _mstn_pump():
+    try:
+        PyCadInputQueue.PythonMainLoop()
+    except Exception:
+        pass
+
+
+def main():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+    win = MainWindow()
+    win.show()
+    if HAVE_MSTN:
+        pump = QTimer()
+        pump.timeout.connect(_mstn_pump)
+        pump.start(0)
+        win._pump = pump
+    app.exec_()
+
+
+if __name__ == "__main__":
+    main()

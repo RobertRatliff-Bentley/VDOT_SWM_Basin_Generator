@@ -2107,11 +2107,19 @@ class BasinDesign(object):
         if k1 - k0 > 1000:
             return []
         out = []
-        for k in range(k0, k1 + 1):
-            z = round(k * iv, 6)
-            ze = z + 1e-5      # avoid exact vertex hits (e.g. flat floors on a contour)
-            segs = []
-            for t in tris:
+        zl = {k: round(k * iv, 6) for k in range(k0, k1 + 1)}
+        # single pass over the triangles, bucketing segments by contour level (same order per level)
+        bk = {k: [] for k in range(k0, k1 + 1)}
+        for t in tris:
+            tmn = min(t[0][2], t[1][2], t[2][2])
+            tmx = max(t[0][2], t[1][2], t[2][2])
+            if tmx <= tmn:
+                continue
+            for k in range(max(k0, int(math.floor((tmn - 2e-5) / iv))), min(k1, int(math.ceil(tmx / iv))) + 1):
+                z = zl[k]
+                ze = z + 1e-5      # avoid exact vertex hits (e.g. flat floors on a contour)
+                if not (tmn <= ze < tmx):
+                    continue
                 hit = []
                 for a, b in ((0, 1), (1, 2), (2, 0)):
                     A, B = t[a], t[b]
@@ -2119,7 +2127,10 @@ class BasinDesign(object):
                         u = (ze - A[2]) / (B[2] - A[2])
                         hit.append((A[0] + u * (B[0] - A[0]), A[1] + u * (B[1] - A[1]), z))
                 if len(hit) == 2 and math.hypot(hit[1][0] - hit[0][0], hit[1][1] - hit[0][1]) > 0.01:
-                    segs.append(hit)
+                    bk[k].append(hit)
+        for k in range(k0, k1 + 1):
+            z = zl[k]
+            segs = bk[k]
             is_major = abs(z / maj - round(z / maj)) < 1e-6
             for pl in self._chain(segs):
                 if len(pl) >= 2 and sum(math.hypot(pl[i][0] - pl[i - 1][0], pl[i][1] - pl[i - 1][1])
@@ -2183,8 +2194,15 @@ class BasinDesign(object):
         return lines
 
     def contour_annotation(self):
-        """Contour linework broken at label gaps, plus the labels.
+        """Contour linework broken at label gaps, plus the labels (cached: the design is fixed once built
+        and the plan preview asks for this on every repaint).
         Returns (lines, labels): lines = [(z, major, pts)], labels = [(x, y, z, angle_deg, text, major)]."""
+        ca = getattr(self, "_ct_ann", None)
+        if ca is None:
+            ca = self._ct_ann = self._contour_annotation()
+        return ca
+
+    def _contour_annotation(self):
         p = self.p
         cts = self.proposed_contours()
         mode = p["ct_label"]

@@ -1079,11 +1079,19 @@ Private Sub pvPlanOutlet(d As clsBasinDesign, pp As Object, rr As Object)
     ro = rr.Item("riser_outer")
     lo = CDbl(ro(0)): wo = CDbl(ro(1))
     rx = CDbl(d.riser_x)
-    rsr(0) = Array(rx - lo / 2#, -wo / 2#)
-    rsr(1) = Array(rx + lo / 2#, -wo / 2#)
-    rsr(2) = Array(rx + lo / 2#, wo / 2#)
-    rsr(3) = Array(rx - lo / 2#, wo / 2#)
-    pvPolyL rsr, True, pvTA("#F0F6FC", 255), 1#, 0, True, pvTA("#B1BAC4", 255)
+    If d.Circ Then
+        Dim rc(0 To 35) As Variant, kc As Long
+        For kc = 0 To 35
+            rc(kc) = Array(rx + lo / 2# * Cos(2# * PI_D * kc / 36#), lo / 2# * Sin(2# * PI_D * kc / 36#))
+        Next kc
+        pvPolyL rc, True, pvTA("#F0F6FC", 255), 1#, 0, True, pvTA("#B1BAC4", 255)
+    Else
+        rsr(0) = Array(rx - lo / 2#, -wo / 2#)
+        rsr(1) = Array(rx + lo / 2#, -wo / 2#)
+        rsr(2) = Array(rx + lo / 2#, wo / 2#)
+        rsr(3) = Array(rx - lo / 2#, wo / 2#)
+        pvPolyL rsr, True, pvTA("#F0F6FC", 255), 1#, 0, True, pvTA("#B1BAC4", 255)
+    End If
 
     pvLine pvSX(CDbl(d.x_start)), pvSY(0#), pvSX(CDbl(d.x_end)), pvSY(0#), pvTA("#E6EDF3", 255), pvMax(2#, CDbl(d.OD) * 2#)
 End Sub
@@ -1252,8 +1260,8 @@ Private Sub pvSection(d As clsBasinDesign)
     pvLinesS spts, n, pvTA("#7EE787", 255), 2#, 0
 
     ' riser walls, base and barrel
-    t = CDbl(pp.Item("riser_t"))
-    lo = CDbl(pp.Item("riser_li")) + 2# * t
+    t = d.RiserT
+    lo = d.RiserLi + 2# * t
     x0 = CDbl(d.riser_x) - lo / 2#
     zRis = CDbl(pp.Item("z_riser"))
     penC = pvTA("#F0F6FC", 255)
@@ -1267,6 +1275,15 @@ Private Sub pvSection(d As clsBasinDesign)
         pvSetQuad poly, pvSX(wa), pvSY(invIn), pvSX(wb), pvSY(invIn), pvSX(wb), pvSY(zRis), pvSX(wa), pvSY(zRis)
         pvPolyS poly, 4, True, penC, 1#, 0, True, brC
     Next k
+    If CBool(pp.Item("trash_rack")) And d.Circ Then
+        Dim rkR As Double, rkC As Double, rkD As Double, rxx As Double
+        rkR = pvMax(CDbl(d.RackSpec.Item("A")) / 24#, lo / 2# + 0.06)
+        rkC = CDbl(d.RackSpec.Item("C")) / 12#: rkD = CDbl(d.RackSpec.Item("D")) / 12#
+        rxx = CDbl(d.riser_x)
+        pvSetQuad poly, pvSX(rxx - rkR), pvSY(zRis - rkC), pvSX(rxx + rkR), pvSY(zRis - rkC), _
+                  pvSX(rxx + rkR), pvSY(zRis + rkD), pvSX(rxx - rkR), pvSY(zRis + rkD)
+        pvPolyS poly, 4, True, pvTA("#8B949E", 255), 1#, 0, False, 0
+    End If
     bp = CDbl(pp.Item("base_proj"))
     pvSetQuad poly, pvSX(x0 - bp), pvSY(invIn - baseT), pvSX(x0 + lo + bp), pvSY(invIn - baseT), _
               pvSX(x0 + lo + bp), pvSY(invIn), pvSX(x0 - bp), pvSY(invIn)

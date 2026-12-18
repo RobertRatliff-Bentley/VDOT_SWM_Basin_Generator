@@ -42,7 +42,9 @@ style / weight, levels taken from the attached dgnlib or created if missing):
     HYD_SWM_CONTOUR_PROP     proposed grade surface (floor, bench, slopes, crest, catch
                              slopes) + proposed contours
     HYD_SWM_CONTOUR_EXIST    existing-ground contours inside the basin footprint
-    HYD_SWM_RISER            Std. SWM-1 riser, orifices, trash rack
+    HYD_SWM_RISER            Std. SWM-1 (rectangular) or Std. SWM-DR (circular) riser,
+                             orifices, trash rack (SWM-DR HDPE / galvanized steel table
+                             dims, 8 adhesive bolts, access door), anti-vortex plate
     HYD_SWM_PIPE             RCP barrel, Std. SWM-DR cradle, anti-seep collars / diaphragm
     HYD_SWM_EMBANKMENT       embankment fill solid, cutoff trench, forebay berm
     HYD_SWM_SPILLWAY         emergency spillway lining, riprap aprons
@@ -788,6 +790,7 @@ DEFAULTS = {
     # Outlet works
     "riser_li": 4.0, "riser_wi": 4.0, "riser_t": 0.667, "z_riser": 98.5,
     "base_t": 1.5, "base_proj": 1.0, "wq_orifice_in": 1.75,
+    "riser_shape": "Rectangular (Std. SWM-1)", "riser_id": "48", "rack_mat": "HDPE", "anti_vortex": False,
     "barrel_d_in": 24.0, "barrel_s": 1.0, "inv_in": 95.5,
     "pipe_mat": "RCP - rubber gasket joints (AASHTO PP-63, App. List 14)",
     "cradle": True, "cradle_side": 0.5, "cradle_base": 0.5,
@@ -833,6 +836,7 @@ COMP_LEVEL = {
     "SWM-Proposed-Grade": LV_PROP, "SWM-Contour-Major": LV_PROP, "SWM-Contour-Minor": LV_PROP,
     "SWM-Contour-Existing": LV_EXIST,
     "SWM-Riser-SWM1": LV_RISER, "SWM-Orifice": LV_RISER, "SWM-Trash-Rack": LV_RISER,
+    "SWM-Anti-Vortex": LV_RISER,
     "SWM-Barrel-RCP": LV_PIPE, "SWM-Cradle-SWMDR": LV_PIPE, "SWM-Seepage-Control": LV_PIPE,
     "SWM-Embankment": LV_EMB, "SWM-Cutoff-Trench": LV_EMB, "SWM-Forebay": LV_EMB,
     "SWM-Emergency-Spillway": LV_SPILL, "SWM-Riprap": LV_SPILL,
@@ -870,10 +874,16 @@ WATER_ITEM_TYPES = {
         ("Depth_ft", "d"), ("BottomWidth_ft", "d"), ("TopWidth_ft", "d"), ("SideSlope", "s"),
         ("Length_ft", "d"), ("BottomElev_min", "d"), ("BottomElev_max", "d"),
         ("Excavation_cy", "d"), ("MinDepthReq_ft", "d"), ("DepthCheck", "s"), ("VDOTReference", "s")]),
+    "SWM-Trash-Rack": ("SWM Trash Rack", [
+        ("Standard", "s"), ("Material", "s"), ("RiserID_in", "d"), ("RiserOD_in", "d"),
+        ("TopDia_A_in", "d"), ("FrameDia_B_in", "d"), ("SkirtHeight_C_in", "d"), ("OpeningDepth_D_in", "d"),
+        ("BoltCircle_E_in", "d"), ("Weight_lb", "d"), ("MountingHardware", "s"), ("AccessDoor", "s"),
+        ("AntiVortexPlate", "s"), ("VDOTReference", "s")]),
 }
 LEVEL_REFS = {
-    "SWM-Riser-SWM1": "VDOT Std. SWM-1 riser",
-    "SWM-Trash-Rack": "VDOT Std. SWM-1 trash rack",
+    "SWM-Riser-SWM1": "VDOT Std. SWM-1 / SWM-DR riser",
+    "SWM-Trash-Rack": "VDOT Std. SWM-DR trash rack",
+    "SWM-Anti-Vortex": "VDOT Std. SWM-DR anti-vortex plate assembly",
     "SWM-Cradle-SWMDR": "VDOT Std. SWM-DR concrete cradle",
     "SWM-Barrel-RCP": "RCP barrel, rubber gasket joints (Sec. 11.6.4)",
     "SWM-Seepage-Control": "Seepage control (Sec. 11.6.4)",
@@ -883,6 +893,37 @@ LEVEL_REFS = {
 }
 
 BASIN_TYPES = ["Dry Extended Detention", "Wet Pond (permanent pool)"]
+
+RISER_SHAPES = ["Rectangular (Std. SWM-1)", "Circular (Std. SWM-DR)"]
+RISER_DIAS = ["30", "36", "48", "60", "72", "84", "96"]
+RACK_MATS = ["HDPE", "Galvanized steel"]
+# VDOT Std. SWM-DR circular riser trash racks, inches:
+# riser I.D.: (riser O.D., top dia. A, frame dia. B, skirt height C, opening depth D, bolt circle E, weight lb)
+TRASH_RACK_HDPE = {
+    30: (44, 45, 30, 9.75, 6, 27, 46), 36: (50, 51, 36, 9.75, 9, 40, 82),
+    48: (62, 63, 48, 12, 9, 53, 120), 60: (74, 75, 60, 12, 12, 66, 169),
+    72: (86, 87, 72, 12, 12, 79, 227), 84: (100, 101, 84, 12, 15, 92, 290),
+    96: (114, 115, 96, 12, 15, 105, 341),
+}
+# Galvanized steel: no weights in the standard; 36 in. riser O.D. listed as 50 / 58 in. (50 used)
+TRASH_RACK_GALV = {
+    30: (44, 42, 28.5, 10.5, 7, 27, None), 36: (50, 48, 41.5, 13, 13, 40, None),
+    48: (62, 60, 54.5, 13, 23, 53, None), 60: (74, 72, 67.5, 17, 25, 66, None),
+    72: (86, 84, 80.5, 17, 22, 79, None), 84: (100, 96, 93.5, 22, 27, 92, None),
+    96: (114, 108, 105.5, 22, 27, 105, None),
+}
+RACK_HARDWARE = '1/2" dia. x 6" adhesive bolts, flat washers & self-locking nuts, 8 equally spaced on bolt circle E'
+
+
+def trash_rack_spec(riser_id_in, material):
+    """Std. SWM-DR trash rack row + access-door rule for a circular riser."""
+    rid = int(riser_id_in)
+    galv = material.startswith("Galv")
+    od, a, b, c, d, e, wt = (TRASH_RACK_GALV if galv else TRASH_RACK_HDPE)[rid]
+    # metal: door when 36 in. dia. and larger or >= 75 lb; HDPE: door when 48 in. dia. and larger
+    door = (rid >= 36 or (wt or 0) >= 75) if galv else rid >= 48
+    return {"id": rid, "od": od, "A": a, "B": b, "C": c, "D": d, "E": e, "wt": wt, "door": door,
+            "mat": "Galvanized steel" if galv else "HDPE"}
 PIPE_MATERIALS = ["RCP - rubber gasket joints (AASHTO PP-63, App. List 14)",
                   "RCP - mortar / non-gasketed joints", "HDPE", "CMP"]
 SEEPAGE_TYPES = ["Anti-seep collars", "Filter diaphragm"]
@@ -1116,14 +1157,22 @@ class BasinDesign(object):
         self.grade_rings = prof
 
         # ---- riser & barrel
-        t = p["riser_t"]
-        lo, wo = p["riser_li"] + 2 * t, p["riser_wi"] + 2 * t
+        self.circ = p["riser_shape"].startswith("Circ")
+        if self.circ:
+            self.rack = trash_rack_spec(p["riser_id"], p["rack_mat"])
+            li = wi = self.rack["id"] / 12.0
+            t = (self.rack["od"] - self.rack["id"]) / 24.0
+        else:
+            self.rack = None
+            li, wi, t = p["riser_li"], p["riser_wi"], p["riser_t"]
+        self.riser_li, self.riser_wi, self.riser_t = li, wi, t
+        lo, wo = li + 2 * t, wi + 2 * t
         self.riser_x = L / 2.0 - lo / 2.0 - 2.0
         r["riser_outer"] = (lo, wo)
         D = p["barrel_d_in"] / 12.0
         tw = (p["barrel_d_in"] / 12.0 + 1.0) / 12.0         # ASTM C76 Wall B: t(in) = D(ft) + 1
         self.D, self.tw, self.OD = D, tw, D + 2 * tw
-        x_start = self.riser_x + p["riser_li"] / 2.0
+        x_start = self.riser_x + li / 2.0
         x_toe = self.emid(toe, 1)[0]
         x_end = max(x_toe + 3.0, self.emid(crest_out, 1)[0] + 3.0)
         self.x_start, self.x_end = x_start, x_end
@@ -1177,9 +1226,12 @@ class BasinDesign(object):
     def _principal_capacity(self):
         p, r = self.p, self.r
         h_w = max(0.0, p["z_100"] - p["z_riser"])
-        P = 2.0 * (p["riser_li"] + p["riser_wi"])
+        li, wi = self.riser_li, self.riser_wi
+        if self.circ:
+            P, A_top = math.pi * li, math.pi * li * li / 4.0
+        else:
+            P, A_top = 2.0 * (li + wi), li * wi
         Qw = 3.0 * P * h_w ** 1.5                                   # sharp-crested weir, C = 3.0
-        A_top = p["riser_li"] * p["riser_wi"]
         Qo = 0.6 * A_top * math.sqrt(2 * G * h_w) if h_w > 0 else 0.0  # riser top as orifice
         D = p["barrel_d_in"] / 12.0
         A = math.pi * D * D / 4.0
@@ -1296,15 +1348,15 @@ class BasinDesign(object):
 
     def _buoyancy(self):
         p, r = self.p, self.r
-        t = p["riser_t"]
         lo, wo = r["riser_outer"]
         bl, bw = lo + 2 * p["base_proj"], wo + 2 * p["base_proj"]
         h_wall = p["z_riser"] - p["inv_in"]
-        v_walls = (lo * wo - p["riser_li"] * p["riser_wi"]) * h_wall
+        f_area = math.pi / 4.0 if self.circ else 1.0
+        v_walls = f_area * (lo * wo - self.riser_li * self.riser_wi) * h_wall
         v_base = bl * bw * p["base_t"]
         weight = 150.0 * (v_walls + v_base)
         h_sub = max(0.0, min(p["z_100"], p["z_riser"]) - p["inv_in"])
-        uplift = 62.4 * (lo * wo * h_sub + v_base)
+        uplift = 62.4 * (f_area * lo * wo * h_sub + v_base)
         r["buoy_fs"] = weight / uplift if uplift > 0 else 99.0
 
     # ------------------------------------------------------- compliance
@@ -1469,8 +1521,31 @@ class BasinDesign(object):
         self.chk(INFO, "Principal spillway capacity at Q100",
                  "%.1f cfs (riser weir %.0f, riser orifice %.0f, barrel pipe-flow %.0f cfs)" %
                  (r["Qp"], r["Qp_weir"], r["Qp_orif"], r["Qp_barrel"]), "VESCH Std. 3.14 method")
-        self.chk(PASS if p["z_wq"] <= p["z_riser"] <= p["z_des"] else WARN, "Riser crest", "Std. SWM-1 riser crest El. %.2f (between WQ and design WSEL)" % p["z_riser"],
+        self.chk(PASS if p["z_wq"] <= p["z_riser"] <= p["z_des"] else WARN, "Riser crest",
+                 "%s riser crest El. %.2f (between WQ and design WSEL)" % ("Std. SWM-DR circular" if self.circ else "Std. SWM-1", p["z_riser"]),
                  ref + " Sec. 11.7.6.3")
+        if self.circ:
+            rk = self.rack
+            if p["trash_rack"]:
+                self.chk(PASS, "Trash rack (Std. SWM-DR)",
+                         '%s rack on %d" I.D. / %d" O.D. riser: A %g", B %g", C %g", D %g", E %g"%s' %
+                         (rk["mat"], rk["id"], rk["od"], rk["A"], rk["B"], rk["C"], rk["D"], rk["E"],
+                          (", approx. %d lb" % rk["wt"]) if rk["wt"] else ""), "VDOT Std. SWM-DR")
+                self.chk(INFO, "Trash rack mounting", RACK_HARDWARE, "VDOT Std. SWM-DR")
+                if rk["door"]:
+                    self.chk(INFO, "Trash rack access door",
+                             "Required (%s): hinged, lockable, min. 2' x 2' clear opening" %
+                             ("metal rack 36 in. dia. and larger or 75 lb and heavier" if rk["mat"].startswith("Galv")
+                              else "HDPE rack 48 in. dia. and larger"), "VDOT Std. SWM-DR")
+                else:
+                    self.chk(PASS, "Trash rack access door",
+                             "Not required (%s)" % ("metal rack under 36 in. and under 75 lb" if rk["mat"].startswith("Galv")
+                                                    else "HDPE rack under 48 in."), "VDOT Std. SWM-DR")
+            else:
+                self.chk(WARN, "Trash rack (Std. SWM-DR)", "No trash rack on the circular riser", "VDOT Std. SWM-DR")
+        if p["anti_vortex"]:
+            self.chk(INFO, "Anti-vortex plate assembly",
+                     "Mounted on top of the riser as specified on plans; cost incl. in SWM structure bid price", "VDOT Std. SWM-DR")
         ok_mat = p["pipe_mat"].startswith("RCP - rubber")
         self.chk(PASS if ok_mat else FAIL, "Barrel pipe material", p["pipe_mat"], ref + " Sec. 11.6.4")
         self.chk(PASS if p["cradle"] else FAIL, "Concrete cradle",
@@ -1651,19 +1726,23 @@ class BasinDesign(object):
                 rings = [ring_off(-(bw / 2 + d), 0.0), ring_off(-bw / 2, d), ring_off(bw / 2, d), ring_off(bw / 2 + d, 0.0)]
                 self._sweep_plain(tr, rings, True)
 
-        # ---------------- riser (Std. SWM-1)
-        riser = new("Riser SWM-1", "SWM-Riser-SWM1", (190, 190, 186), 0.0)
-        t = p["riser_t"]
-        li, wi = p["riser_li"], p["riser_wi"]
+        # ---------------- riser (Std. SWM-1 rectangular / Std. SWM-DR circular)
+        riser = new("Riser SWM-DR" if self.circ else "Riser SWM-1", "SWM-Riser-SWM1", (190, 190, 186), 0.0)
+        t = self.riser_t
+        li, wi = self.riser_li, self.riser_wi
         xr = self.riser_x
         lo, wo = li + 2 * t, wi + 2 * t
         z0, z1 = p["inv_in"], p["z_riser"]
         x0, x1 = xr - lo / 2, xr + lo / 2
         y0, y1 = -wo / 2, wo / 2
-        riser.add_box(x0, x1, y0, y0 + t, z0, z1)
-        riser.add_box(x0, x1, y1 - t, y1, z0, z1)
-        riser.add_box(x0, x0 + t, y0 + t, y1 - t, z0, z1)
-        riser.add_box(x1 - t, x1, y0 + t, y1 - t, z0, z1)
+        UX, UY, UZ = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+        if self.circ:
+            add_annular_tube(riser, (xr, 0.0, z0), UX, UY, UZ, z1 - z0, li / 2.0, lambda th: lo / 2.0, 32)
+        else:
+            riser.add_box(x0, x1, y0, y0 + t, z0, z1)
+            riser.add_box(x0, x1, y1 - t, y1, z0, z1)
+            riser.add_box(x0, x0 + t, y0 + t, y1 - t, z0, z1)
+            riser.add_box(x1 - t, x1, y0 + t, y1 - t, z0, z1)
         bp = p["base_proj"]
         riser.add_box(x0 - bp, x1 + bp, y0 - bp, y1 + bp, z0 - p["base_t"], z0)
 
@@ -1673,17 +1752,49 @@ class BasinDesign(object):
         zc = self.r["orifice_inv"] + d_o / 2.0
         add_cylinder(orf, (x0 - 0.05, 0.0, zc), (x0 + t + 0.05, 0.0, zc), d_o / 2.0, 16)
 
+        rack_top = z1
         if p["trash_rack"]:
             rack = new("Trash rack", "SWM-Trash-Rack", (70, 70, 74), 0.0)
             bar = 0.08
-            k = 0
-            yy = y0
-            while yy <= y1 + 1e-6:                  # top grate bars
-                rack.add_box(x0, x1, yy - bar / 2, yy + bar / 2, z1, z1 + 0.25)
-                yy += 0.5
-                k += 1
-            rack.add_box(x0, x0 + bar, y0, y1, z1, z1 + 0.25)
-            rack.add_box(x1 - bar, x1, y0, y1, z1, z1 + 0.25)
+            if self.circ:
+                # Std. SWM-DR rack (schematic): skirt C over the riser top, frame ring B on the crest,
+                # bars of opening depth D at top dia. A, top grate, 8 adhesive bolts on bolt circle E
+                rk = self.rack
+                A, B, C, D, E = (rk[k] / 12.0 for k in ("A", "B", "C", "D", "E"))
+                R = max(A / 2.0, lo / 2.0 + 0.06)
+                add_annular_tube(rack, (xr, 0.0, z1 - C), UX, UY, UZ, C, lo / 2.0 + 0.01, lambda th: R, 32)
+                add_annular_tube(rack, (xr, 0.0, z1), UX, UY, UZ, 0.17, max(B / 2.0 - 0.17, 0.1), lambda th: B / 2.0, 32)
+                nb = max(12, int(2 * math.pi * R / 0.5))
+                for k in range(nb):
+                    th = 2 * math.pi * k / nb
+                    bx, by = xr + (R - 0.04) * math.cos(th), (R - 0.04) * math.sin(th)
+                    add_cylinder(rack, (bx, by, z1), (bx, by, z1 + D), 0.04, 6)
+                zt = z1 + D
+                add_annular_tube(rack, (xr, 0.0, zt), UX, UY, UZ, bar, R - 0.12, lambda th: R, 32)
+                yy = -R + 0.25
+                while yy < R - 0.1:
+                    hx = math.sqrt(max(R * R - yy * yy, 0.0)) - 0.06
+                    rack.add_box(xr - hx, xr + hx, yy - bar / 2, yy + bar / 2, zt, zt + bar)
+                    yy += 0.5
+                for k in range(8):
+                    th = 2 * math.pi * k / 8 + math.pi / 8
+                    bx, by = xr + E / 2.0 * math.cos(th), E / 2.0 * math.sin(th)
+                    add_cylinder(rack, (bx, by, z1 + 0.25 - 0.5), (bx, by, z1 + 0.25), 0.25 / 12.0, 8)
+                rack_top = zt + bar
+                if rk["door"]:                      # hinged lockable access door, 2' x 2' clear opening
+                    hd = 1.0 + bar
+                    for (ax, bx_, ay, by_) in ((-hd, hd, -hd, -1.0), (-hd, hd, 1.0, hd), (-hd, -1.0, -1.0, 1.0), (1.0, hd, -1.0, 1.0)):
+                        rack.add_box(xr + ax, xr + bx_, ay, by_, rack_top, rack_top + bar)
+                    add_cylinder(rack, (xr - hd, -1.0, rack_top + bar * 1.5), (xr - hd, 1.0, rack_top + bar * 1.5), 0.05, 8)
+                    rack_top += bar
+            else:
+                yy = y0
+                while yy <= y1 + 1e-6:                  # top grate bars
+                    rack.add_box(x0, x1, yy - bar / 2, yy + bar / 2, z1, z1 + 0.25)
+                    yy += 0.5
+                rack.add_box(x0, x0 + bar, y0, y1, z1, z1 + 0.25)
+                rack.add_box(x1 - bar, x1, y0, y1, z1, z1 + 0.25)
+                rack_top = z1 + 0.25
             hw = max(1.0, d_o + 1.0)                 # WQ orifice cage
             zt = zc + hw
             zb = max(self.r["orifice_inv"] - 0.25, z0)
@@ -1694,6 +1805,21 @@ class BasinDesign(object):
             rack.add_box(x0 - 1.0, x0, -hw, hw, zt, zt + bar)
             for ys in (-hw, hw):
                 rack.add_box(x0 - 1.0, x0, ys - bar / 2, ys + bar / 2, zb, zt)
+
+        if p["anti_vortex"]:
+            # anti-vortex plate assembly on top of the riser: horizontal plate on crossed splitter plates
+            av = new("Anti-vortex plate", "SWM-Anti-Vortex", (110, 110, 116), 0.0)
+            zp = max(z1 + 1.0, rack_top + 0.25)
+            pt = 0.04
+            if self.circ:
+                Rp = max(self.rack["A"] / 24.0, lo / 2.0) + 0.5
+                add_cylinder(av, (xr, 0.0, zp), (xr, 0.0, zp + pt), Rp, 32)
+                hx = hy = Rp * 0.7
+            else:
+                av.add_box(x0 - 0.5, x1 + 0.5, y0 - 0.5, y1 + 0.5, zp, zp + pt)
+                hx, hy = lo / 2.0, wo / 2.0
+            av.add_box(xr - hx, xr + hx, -pt / 2, pt / 2, z1, zp)
+            av.add_box(xr - pt / 2, xr + pt / 2, -hy, hy, z1, zp)
 
         # ---------------- barrel (RCP)
         pa = (self.x_start, 0.0, p["inv_in"] + self.D / 2.0)
@@ -1881,6 +2007,23 @@ class BasinDesign(object):
                 "Excavation_cy": round((bw + d) * d * length / 27.0, 0), "MinDepthReq_ft": 4.0,
                 "DepthCheck": "PASS" if d >= 4.0 - 1e-6 else "WARN - less than 4 ft",
                 "VDOTReference": "VDOT Drainage Manual Ch. 11, Sec. 11.6.4"}
+        if p["trash_rack"]:
+            if self.circ:
+                rk = self.rack
+                out["SWM-Trash-Rack"] = {
+                    "Standard": "VDOT Std. SWM-DR (circular riser)", "Material": rk["mat"],
+                    "RiserID_in": rk["id"], "RiserOD_in": rk["od"], "TopDia_A_in": rk["A"], "FrameDia_B_in": rk["B"],
+                    "SkirtHeight_C_in": rk["C"], "OpeningDepth_D_in": rk["D"], "BoltCircle_E_in": rk["E"],
+                    "MountingHardware": RACK_HARDWARE,
+                    "AccessDoor": "Required - hinged, lockable, min. 2' x 2' clear opening" if rk["door"] else "Not required",
+                    "AntiVortexPlate": "Yes" if p["anti_vortex"] else "No",
+                    "VDOTReference": "VDOT Std. SWM-DR"}
+                if rk["wt"]:
+                    out["SWM-Trash-Rack"]["Weight_lb"] = rk["wt"]
+            else:
+                out["SWM-Trash-Rack"] = {
+                    "Standard": "VDOT Std. SWM-1 (rectangular riser) top grate + WQ orifice cage",
+                    "AntiVortexPlate": "Yes" if p["anti_vortex"] else "No", "VDOTReference": "VDOT Std. SWM-1"}
         return out
 
     def item_data(self, basin_id):
@@ -2118,8 +2261,9 @@ class BasinDesign(object):
             ("100-yr WSEL", "%.2f" % p["z_100"]),
             ("Auxiliary spillway crest", ("%.2f" % self.z_sp) if self.z_sp is not None else "none"),
             ("Auxiliary spillway width", ("%.1f ft (req. %.1f)" % (r["es_B"], r["es_L_req"])) if self.z_sp is not None else "-"),
-            ("Riser crest (SWM-1)", "%.2f" % p["z_riser"]),
-            ("Riser inside", "%.1f x %.1f ft, wall %.2f ft" % (p["riser_li"], p["riser_wi"], p["riser_t"])),
+            ("Riser crest (SWM-DR)" if self.circ else "Riser crest (SWM-1)", "%.2f" % p["z_riser"]),
+            ("Riser inside", ('%d in. I.D. / %d in. O.D. circular, wall %.2f ft' % (self.rack["id"], self.rack["od"], self.riser_t))
+             if self.circ else "%.1f x %.1f ft, wall %.2f ft" % (self.riser_li, self.riser_wi, self.riser_t)),
             ("Barrel", "%d in. RCP, wall %.2f in., L = %.1f ft @ %.2f%%" % (p["barrel_d_in"], self.tw * 12, r["barrel_L"], p["barrel_s"])),
             ("Barrel inverts", "in %.2f / out %.2f" % (p["inv_in"], self.inv_out)),
             ("Principal capacity @Q100", "%.1f cfs" % r["Qp"]),
@@ -2137,6 +2281,14 @@ class BasinDesign(object):
         ]
         if p["seepage"].startswith("Anti"):
             rows.append(("Anti-seep collars", "%d @ %.1f ft projection" % (r["n_collars"], p["collar_p"])))
+        if p["trash_rack"] and self.circ:
+            rk = self.rack
+            rows.append(("Trash rack (SWM-DR)", '%s: A %g", B %g", C %g", D %g", E %g"%s' %
+                         (rk["mat"], rk["A"], rk["B"], rk["C"], rk["D"], rk["E"], (", %d lb" % rk["wt"]) if rk["wt"] else "")))
+            rows.append(("Rack mounting", '8 - 1/2" x 6" adhesive bolts on E'))
+            rows.append(("Rack access door", "Req'd, lockable 2' x 2' min." if rk["door"] else "Not required"))
+        if p["anti_vortex"]:
+            rows.append(("Anti-vortex plate", "Provided (on top of riser)"))
         if p["forebay"]:
             rows.append(("Forebay", "%.0f ft long, %.0f cf" % (r["fb_L"], r["fb_V"])))
         if "apron_L" in r:
@@ -3494,8 +3646,11 @@ class PreviewWidget(QWidget):
                             c[1] + de[1] * sl * B / 2 + ne[1] * sn * (p["top_w"] / 2 + 12)))
             self._poly(qp, f, pts, QPen(QColor(tc("#D29922")), 1.5), QBrush(QColor(210, 153, 34, 90)))
         lo, wo = d.r["riser_outer"]
-        self._poly(qp, f, [(d.riser_x - lo / 2, -wo / 2), (d.riser_x + lo / 2, -wo / 2), (d.riser_x + lo / 2, wo / 2), (d.riser_x - lo / 2, wo / 2)],
-                   QPen(QColor(tc("#F0F6FC")), 1), QBrush(QColor(tc("#B1BAC4"))))
+        if d.circ:
+            rpts = [(d.riser_x + lo / 2 * math.cos(2 * math.pi * k / 36), lo / 2 * math.sin(2 * math.pi * k / 36)) for k in range(36)]
+        else:
+            rpts = [(d.riser_x - lo / 2, -wo / 2), (d.riser_x + lo / 2, -wo / 2), (d.riser_x + lo / 2, wo / 2), (d.riser_x - lo / 2, wo / 2)]
+        self._poly(qp, f, rpts, QPen(QColor(tc("#F0F6FC")), 1), QBrush(QColor(tc("#B1BAC4"))))
         qp.setPen(QPen(QColor(tc("#E6EDF3")), max(2.0, d.OD * 2)))
         qp.drawLine(f(d.x_start, 0), f(d.x_end, 0))
         if dims:
@@ -3666,14 +3821,24 @@ class PreviewWidget(QWidget):
         qp.setPen(QPen(QColor(tc("#7EE787")), 2))
         qp.setBrush(Qt.NoBrush)
         qp.drawPath(path)
-        t = p["riser_t"]
-        lo = p["riser_li"] + 2 * t
+        t = d.riser_t
+        lo = d.riser_li + 2 * t
         x0 = d.riser_x - lo / 2
         qp.setPen(QPen(QColor(tc("#F0F6FC")), 1))
         qp.setBrush(QBrush(QColor(tc("#B1BAC4"))))
         for (a, b) in ((x0, x0 + t), (x0 + lo - t, x0 + lo)):
             pts = [f(a, p["inv_in"]), f(b, p["inv_in"]), f(b, p["z_riser"]), f(a, p["z_riser"])]
             qp.drawPolygon(QPolygonF(pts))
+        if p["trash_rack"] and d.circ:
+            rk = d.rack
+            R = max(rk["A"] / 24.0, lo / 2 + 0.06)
+            zr, hD = p["z_riser"], rk["D"] / 12.0
+            qp.setPen(QPen(QColor(tc("#8B949E")), 1))
+            qp.setBrush(Qt.NoBrush)
+            qp.drawPolygon(QPolygonF([f(d.riser_x - R, zr - rk["C"] / 12.0), f(d.riser_x + R, zr - rk["C"] / 12.0),
+                                      f(d.riser_x + R, zr + hD), f(d.riser_x - R, zr + hD)]))
+            qp.setPen(QPen(QColor(tc("#F0F6FC")), 1))
+            qp.setBrush(QBrush(QColor(tc("#B1BAC4"))))
         bp = p["base_proj"]
         qp.drawPolygon(QPolygonF([f(x0 - bp, p["inv_in"] - p["base_t"]), f(x0 + lo + bp, p["inv_in"] - p["base_t"]),
                                   f(x0 + lo + bp, p["inv_in"]), f(x0 - bp, p["inv_in"])]))
@@ -4035,7 +4200,9 @@ class MainWindow(QWidget):
         ]), "Hydraulics")
 
         tabs.addTab(self.page([
-            self.group("Riser - VDOT Std. SWM-1", [
+            self.group("Riser - VDOT Std. SWM-1 / SWM-DR", [
+                ("Riser type", self.combo("riser_shape", RISER_SHAPES), "Rectangular Std. SWM-1 box or circular Std. SWM-DR riser"),
+                ("Circular riser I.D.", self.combo("riser_id", RISER_DIAS), "Std. SWM-DR sizes; O.D. and trash rack from the standard tables"),
                 ("Inside length", self.dspin("riser_li", 2, 12, 2, 0.5, "ft")),
                 ("Inside width", self.dspin("riser_wi", 2, 12, 2, 0.5, "ft")),
                 ("Wall thickness", self.dspin("riser_t", 0.33, 2, 3, 0.083, "ft")),
@@ -4043,7 +4210,10 @@ class MainWindow(QWidget):
                 ("Base slab thickness", self.dspin("base_t", 0.5, 5, 2, 0.25, "ft")),
                 ("Base slab projection", self.dspin("base_proj", 0, 5, 2, 0.25, "ft")),
                 ("WQ orifice diameter", self.dspin("wq_orifice_in", 0.5, 24, 2, 0.25, "in")),
-                self.check("trash_rack", "Trash rack at WQ orifice + top grate"),
+                self.check("trash_rack", "Trash rack (WQ orifice cage + riser top rack)"),
+                ("Trash rack material", self.combo("rack_mat", RACK_MATS),
+                 "Circular risers: HDPE or galvanized steel rack per Std. SWM-DR (A-E dimensions, 8 adhesive bolts on E)"),
+                self.check("anti_vortex", "Anti-vortex plate assembly on top of riser (when specified on plans)"),
             ]),
             self.group("Barrel - RCP", [
                 ("Pipe material / joints", self.combo("pipe_mat", PIPE_MATERIALS)),
@@ -4508,6 +4678,11 @@ class MainWindow(QWidget):
         anti = vals["seepage"].startswith("Anti")
         for k in ("n_collars", "collar_p", "collar_t"):
             self.w[k].setEnabled(anti)
+        circ = vals["riser_shape"].startswith("Circ")
+        for k in ("riser_li", "riser_wi", "riser_t"):
+            self.w[k].setEnabled(not circ)
+        self.w["riser_id"].setEnabled(circ)
+        self.w["rack_mat"].setEnabled(circ and vals["trash_rack"])
         use_tin = vals["ground_src"].startswith("Contours") and self.tin is not None
         for k in ("z_eg", "gx", "gy"):
             self.w[k].setEnabled(not use_tin)

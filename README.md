@@ -16,7 +16,7 @@ Two equivalent editions are included. They share the same UI, the same calculati
 
 ## Features
 
-- 3D meshes for the basin floor, interior slopes, safety bench, embankment, daylight to existing ground, cutoff trench, SWM-1 riser, RCP barrel with anti-seep collars and an SWM-DR cradle, emergency (auxiliary) spillway, outlet riprap, and transparent WQ / Design / Q100 water surfaces.
+- 3D meshes for the basin floor, interior slopes, safety bench, embankment, daylight to existing ground, cutoff trench, SWM-1 (rectangular) or SWM-DR (circular) riser with an HDPE or galvanized SWM-DR trash rack and optional anti-vortex plate, RCP barrel with anti-seep collars and an SWM-DR cradle, emergency (auxiliary) spillway, outlet riprap, and transparent WQ / Design / Q100 water surfaces.
 - Existing ground from **contours in the file (TIN)** (the default): pick an AOI shape and the tool reads contour linework on levels containing `CONT`, plus terrain models, then builds the basin on that ground.
 - A live compliance panel (PASS / WARN / FAIL), cross section, dimensions, stage-storage, and a calculation table that can be placed in the DGN.
 - Proposed and existing contours with labels.
@@ -31,7 +31,8 @@ Two equivalent editions are included. They share the same UI, the same calculati
 | Freeboard | ≥ 1.0 ft above the 100-yr WSEL with an emergency spillway; ≥ 2.0 ft without one |
 | Side slopes | 3H:1V or flatter inside and outside (2H:1V only with geotechnical approval) |
 | Spillway capacity | Principal + emergency spillways pass the 100-yr storm without overtopping; the emergency spillway is in natural ground or a vegetated channel |
-| Principal spillway | VDOT SWM-1 precast or cast-in-place concrete riser |
+| Principal spillway | VDOT SWM-1 (rectangular) or SWM-DR (circular 30-96 in.) precast or cast-in-place concrete riser |
+| Trash rack | SWM-DR HDPE / galvanized tables (A-E, weight), 8 - 1/2 x 6 in. adhesive bolts on E, lockable 2 x 2 ft access door when required, optional anti-vortex plate |
 | Barrel | RCP with rubber-gasket joints, anti-seep collars / seepage control, and an SWM-DR concrete cradle |
 | Embankment | Top width ≥ 10 ft, cutoff trench, seepage / slope-stability documentation |
 
@@ -41,7 +42,7 @@ Two equivalent editions are included. They share the same UI, the same calculati
 |---|---|---|
 | HYD_SWM_CONTOUR_PROP | 1 | Proposed basin contours and tie-in grading |
 | HYD_SWM_CONTOUR_EXIST | 1 | Existing terrain contours within the footprint |
-| HYD_SWM_RISER | 4 | Principal spillway riser, weir notches, intake |
+| HYD_SWM_RISER | 4 | Principal spillway riser, weir notches, intake, trash rack, anti-vortex plate |
 | HYD_SWM_PIPE | 4 | Outlet barrel, collars, cradle, underdrain |
 | HYD_SWM_EMBANKMENT | 2 | Dam crest, berms, slopes, cutoff trench |
 | HYD_SWM_SPILLWAY | 2 | Emergency spillway, control section, riprap |

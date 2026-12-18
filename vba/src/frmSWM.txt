@@ -1006,7 +1006,9 @@ End Sub
 
 Private Sub BuildOutletTab()
     BeginPage 4
-    BeginGroup "Riser - VDOT Std. SWM-1"
+    BeginGroup "Riser - VDOT Std. SWM-1 / SWM-DR"
+    RowCombo "Riser type", "riser_shape", RISER_SHAPES(), "Rectangular Std. SWM-1 box or circular Std. SWM-DR riser"
+    RowCombo "Circular riser I.D.", "riser_id", RISER_DIAS(), "Std. SWM-DR sizes; O.D. and trash rack from the standard tables"
     RowDSpin "Inside length", "riser_li", 2, 12, 2, 0.5, "ft"
     RowDSpin "Inside width", "riser_wi", 2, 12, 2, 0.5, "ft"
     RowDSpin "Wall thickness", "riser_t", 0.33, 2, 3, 0.083, "ft"
@@ -1014,7 +1016,10 @@ Private Sub BuildOutletTab()
     RowDSpin "Base slab thickness", "base_t", 0.5, 5, 2, 0.25, "ft"
     RowDSpin "Base slab projection", "base_proj", 0, 5, 2, 0.25, "ft"
     RowDSpin "WQ orifice diameter", "wq_orifice_in", 0.5, 24, 2, 0.25, "in"
-    RowCheck "trash_rack", "Trash rack at WQ orifice + top grate"
+    RowCheck "trash_rack", "Trash rack (WQ orifice cage + riser top rack)"
+    RowCombo "Trash rack material", "rack_mat", RACK_MATS(), _
+        "Circular risers: HDPE or galvanized steel rack per Std. SWM-DR (A-E dimensions, 8 adhesive bolts on E)"
+    RowCheck "anti_vortex", "Anti-vortex plate assembly on top of riser (when specified on plans)"
     EndGroup
     BeginGroup "Barrel - RCP"
     RowCombo "Pipe material / joints", "pipe_mat", PIPE_MATERIALS()
@@ -1961,7 +1966,7 @@ Private Function GetValues() As Object
 End Function
 
 Private Sub Recompute()
-    Dim vals As Object, wet As Boolean, esOn As Boolean, anti As Boolean, useTin As Boolean, k As Variant
+    Dim vals As Object, wet As Boolean, esOn As Boolean, anti As Boolean, useTin As Boolean, k As Variant, circ As Boolean
     Dim dsn As clsBasinDesign, emsg As String, spS As String, md As String
     If mLoading Or mBusy Or Not mBuilt Then Exit Sub
     mBusy = True
@@ -1981,6 +1986,12 @@ Private Sub Recompute()
     For Each k In Array("n_collars", "collar_p", "collar_t")
         EnableKey CStr(k), anti
     Next k
+    circ = (VBA.Left$(CStr(vals.Item("riser_shape")), 4) = "Circ")
+    For Each k In Array("riser_li", "riser_wi", "riser_t")
+        EnableKey CStr(k), Not circ
+    Next k
+    EnableKey "riser_id", circ
+    EnableKey "rack_mat", circ And CBool(vals.Item("trash_rack"))
     useTin = False
     If VBA.Left$(CStr(vals.Item("ground_src")), 8) = "Contours" Then useTin = Not (mTin Is Nothing)
     For Each k In Array("z_eg", "gx", "gy")

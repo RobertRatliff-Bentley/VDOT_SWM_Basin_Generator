@@ -116,7 +116,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
   <div class="grid g3">
     <div class="card"><div class="ico">&#9968;</div><h3>Ground from contours (TIN)</h3><p>Pick an AOI shape. Contours on levels containing <code>CONT</code>, plus terrain models, are triangulated. The basin can be centred, aligned to the long axis, and set with the outlet downhill.</p></div>
     <div class="card"><div class="ico">&#9638;</div><h3>Full 3D basin</h3><p>Floor, interior slopes, safety bench, embankment, daylight to existing ground, cutoff trench, and transparent WQ / Design / Q100 water surfaces.</p></div>
-    <div class="card"><div class="ico">&#9711;</div><h3>Outlet works</h3><p>An SWM-1 concrete riser with orifices and weir notches, and an RCP barrel with gasketed joints, anti-seep collars, an SWM-DR cradle and outlet riprap.</p></div>
+    <div class="card"><div class="ico">&#9711;</div><h3>Outlet works</h3><p>A rectangular SWM-1 or circular SWM-DR concrete riser with orifices, an HDPE or galvanized SWM-DR trash rack and an optional anti-vortex plate, and an RCP barrel with gasketed joints, anti-seep collars, an SWM-DR cradle and outlet riprap.</p></div>
     <div class="card"><div class="ico">&#10003;</div><h3>Live compliance</h3><p>PASS / WARN / FAIL badges update as you type. Each check cites its Chapter 11 section.</p></div>
     <div class="card"><div class="ico">&#9776;</div><h3>Calcs &amp; reports</h3><p>Stage-storage, cross section, dimensions, cut/fill volumes, a placeable calculation table, and an HTML report export.</p></div>
     <div class="card"><div class="ico">&#9881;</div><h3>Standards-ready output</h3><p>All elements are ByLevel on the HYD_SWM levels (Hydraulics filter). Item types carry elevations and the related calcs. Proposed and existing contours are labelled.</p></div>
@@ -131,7 +131,8 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
     <tr><td><b>Freeboard</b></td><td>&ge; 1.0 ft from the 100-yr WSEL to the top of the embankment with an emergency spillway; &ge; 2.0 ft when there is no emergency spillway.</td><td><span class="tag ok">&#10003;</span></td></tr>
     <tr><td><b>Side slopes</b></td><td>Interior and exterior slopes 3H:1V or flatter. 2H:1V only with explicit structural / geotechnical approval.</td><td><span class="tag ok">&#10003;</span></td></tr>
     <tr><td><b>Spillway capacity</b></td><td>The principal and emergency spillways together pass the 100-yr storm without overtopping the crest. The emergency spillway is in natural ground or a non-erodible vegetated channel.</td><td><span class="tag ok">&#10003;</span></td></tr>
-    <tr><td><b>Principal spillway</b></td><td>VDOT standard SWM-1 precast or cast-in-place concrete riser.</td><td><span class="tag ok">&#10003;</span></td></tr>
+    <tr><td><b>Principal spillway</b></td><td>VDOT standard SWM-1 (rectangular) or SWM-DR (circular, 30-96 in.) precast or cast-in-place concrete riser.</td><td><span class="tag ok">&#10003;</span></td></tr>
+<tr><td><b>Trash rack (SWM-DR)</b></td><td>HDPE or galvanized steel rack sized from the SWM-DR tables (A-E dimensions and weight), 8 adhesive 1/2 x 6 in. bolts on the E bolt circle, and a lockable 2 x 2 ft access door where required (HDPE 48 in. and larger; metal 36 in. and larger or 75 lb and heavier). Optional anti-vortex plate.</td><td><span class="tag ok">&#10003;</span></td></tr>
     <tr><td><b>Outlet barrel</b></td><td>Reinforced concrete pipe with rubber-gasket joints, anti-seep collars / seepage control, and an SWM-DR concrete cradle.</td><td><span class="tag ok">&#10003;</span></td></tr>
     <tr><td><b>Embankment</b></td><td>Top width &ge; 10 ft, a cutoff trench, and seepage and slope-stability analysis (FS &ge; 1.5) documented.</td><td><span class="tag ok">&#10003;</span></td></tr>
     <tr><td><b>Basin shape</b></td><td>Length : width &ge; 2:1 (3:1 desirable), stage order (floor &lt; WQ &lt; design &lt; Q100 &lt; top), and a safety bench.</td><td><span class="tag ok">&#10003;</span></td></tr>
@@ -145,7 +146,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
     <tr><th>Level</th><th>Style</th><th>Weight</th><th>Elements</th></tr>
     <tr><td><span class="sw" style="background:rgb(150,92,40)"></span><code>HYD_SWM_CONTOUR_PROP</code></td><td>Solid (0)</td><td>1</td><td>Proposed basin contours and tie-in slope grading</td></tr>
     <tr><td><span class="sw" style="background:rgb(128,128,128)"></span><code>HYD_SWM_CONTOUR_EXIST</code></td><td>Solid (0)</td><td>1</td><td>Existing terrain contours within the basin footprint</td></tr>
-    <tr><td><span class="sw" style="background:rgb(190,190,186)"></span><code>HYD_SWM_RISER</code></td><td>Solid (0)</td><td>4</td><td>Principal spillway risers, weir notches, intake boxes</td></tr>
+    <tr><td><span class="sw" style="background:rgb(190,190,186)"></span><code>HYD_SWM_RISER</code></td><td>Solid (0)</td><td>4</td><td>Principal spillway risers, weir notches, intake boxes, trash racks, anti-vortex plates</td></tr>
     <tr><td><span class="sw" style="background:rgb(214,212,204)"></span><code>HYD_SWM_PIPE</code></td><td>Solid (0)</td><td>4</td><td>Outlet barrels, collars, cradle, underdrain leads</td></tr>
     <tr><td><span class="sw" style="background:rgb(104,150,72)"></span><code>HYD_SWM_EMBANKMENT</code></td><td>Solid (0)</td><td>2</td><td>Dam crest, berms, embankment slopes, cutoff trench</td></tr>
     <tr><td><span class="sw" style="background:rgb(120,120,118)"></span><code>HYD_SWM_SPILLWAY</code></td><td>Solid (0)</td><td>2</td><td>Emergency spillway crest, control section, riprap lining</td></tr>
@@ -208,7 +209,7 @@ vba run [VDOT_SWM_Basin_Generator]modMain.Main</pre>
     <li><b>Site:</b> draw a closed shape around the basin site, then click <i>Pick AOI Shape &amp; Read Contours</i>. The ground source defaults to <i>Contours in file (TIN)</i>.</li>
     <li><b>Basin / Embankment:</b> set the floor, bench, slopes (3H:1V), top width and cutoff trench.</li>
     <li><b>Hydraulics:</b> enter the WQ, design-storm and 100-yr WSELs and Q100 from your routing, and set up the emergency spillway.</li>
-    <li><b>Outlet Works:</b> size the SWM-1 riser, orifices and RCP barrel, with collars and cradle.</li>
+    <li><b>Outlet Works:</b> size the SWM-1 or SWM-DR riser, trash rack, orifices and RCP barrel, with collars and cradle.</li>
     <li><b>Review</b> the compliance badges and previews, then click <i>Generate 3D Basin</i>. Optionally <i>Place Calc Table</i> and <i>Export Report</i>.</li>
   </ol>
 </div></section>

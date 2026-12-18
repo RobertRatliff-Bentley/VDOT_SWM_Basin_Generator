@@ -66,7 +66,7 @@ Public Function PhysLevel(ByVal key As String) As String
     Select Case key
         Case "SWM-Proposed-Grade", "SWM-Contour-Major", "SWM-Contour-Minor": PhysLevel = LV_PROP
         Case "SWM-Contour-Existing": PhysLevel = LV_EXIST
-        Case "SWM-Riser-SWM1", "SWM-Orifice", "SWM-Trash-Rack": PhysLevel = LV_RISER
+        Case "SWM-Riser-SWM1", "SWM-Orifice", "SWM-Trash-Rack", "SWM-Anti-Vortex": PhysLevel = LV_RISER
         Case "SWM-Barrel-RCP", "SWM-Cradle-SWMDR", "SWM-Seepage-Control": PhysLevel = LV_PIPE
         Case "SWM-Embankment", "SWM-Cutoff-Trench", "SWM-Forebay": PhysLevel = LV_EMB
         Case "SWM-Emergency-Spillway", "SWM-Riprap": PhysLevel = LV_SPILL
@@ -198,6 +198,10 @@ Public Function DefaultParams() As Object
     dct.Add "base_t", 1.5
     dct.Add "base_proj", 1#
     dct.Add "wq_orifice_in", 1.75
+    dct.Add "riser_shape", "Rectangular (Std. SWM-1)"
+    dct.Add "riser_id", "48"
+    dct.Add "rack_mat", "HDPE"
+    dct.Add "anti_vortex", False
     dct.Add "barrel_d_in", 24#
     dct.Add "barrel_s", 1#
     dct.Add "inv_in", 95.5
@@ -247,6 +251,70 @@ End Function
 
 Public Function BASIN_TYPES() As Variant
     BASIN_TYPES = Array("Dry Extended Detention", "Wet Pond (permanent pool)")
+End Function
+
+Public Function RISER_SHAPES() As Variant
+    RISER_SHAPES = Array("Rectangular (Std. SWM-1)", "Circular (Std. SWM-DR)")
+End Function
+
+Public Function RISER_DIAS() As Variant
+    RISER_DIAS = Array("30", "36", "48", "60", "72", "84", "96")
+End Function
+
+Public Function RACK_MATS() As Variant
+    RACK_MATS = Array("HDPE", "Galvanized steel")
+End Function
+
+Public Function RACK_HARDWARE() As String
+    RACK_HARDWARE = "1/2"" dia. x 6"" adhesive bolts, flat washers & self-locking nuts, 8 equally spaced on bolt circle E"
+End Function
+
+' VDOT Std. SWM-DR circular riser trash racks (inches) - Python trash_rack_spec.
+' Dictionary: id, od, A, B, C, D, E, wt (0 = not listed), door, mat
+Public Function TrashRackSpec(ByVal riserId As String, ByVal material As String) As Object
+    Dim rid As Long, galv As Boolean, row As Variant, dct As Object
+    rid = CLng(Val(riserId))
+    galv = (Left$(material, 4) = "Galv")
+    If galv Then
+        ' no weights in the standard; 36 in. riser O.D. listed as 50 / 58 in. (50 used)
+        Select Case rid
+            Case 30: row = Array(44, 42, 28.5, 10.5, 7, 27, 0)
+            Case 36: row = Array(50, 48, 41.5, 13, 13, 40, 0)
+            Case 60: row = Array(74, 72, 67.5, 17, 25, 66, 0)
+            Case 72: row = Array(86, 84, 80.5, 17, 22, 79, 0)
+            Case 84: row = Array(100, 96, 93.5, 22, 27, 92, 0)
+            Case 96: row = Array(114, 108, 105.5, 22, 27, 105, 0)
+            Case Else: rid = 48: row = Array(62, 60, 54.5, 13, 23, 53, 0)
+        End Select
+    Else
+        Select Case rid
+            Case 30: row = Array(44, 45, 30, 9.75, 6, 27, 46)
+            Case 36: row = Array(50, 51, 36, 9.75, 9, 40, 82)
+            Case 60: row = Array(74, 75, 60, 12, 12, 66, 169)
+            Case 72: row = Array(86, 87, 72, 12, 12, 79, 227)
+            Case 84: row = Array(100, 101, 84, 12, 15, 92, 290)
+            Case 96: row = Array(114, 115, 96, 12, 15, 105, 341)
+            Case Else: rid = 48: row = Array(62, 63, 48, 12, 9, 53, 120)
+        End Select
+    End If
+    Set dct = CreateObject("Scripting.Dictionary")
+    dct.Add "id", CDbl(rid)
+    dct.Add "od", CDbl(row(0))
+    dct.Add "A", CDbl(row(1))
+    dct.Add "B", CDbl(row(2))
+    dct.Add "C", CDbl(row(3))
+    dct.Add "D", CDbl(row(4))
+    dct.Add "E", CDbl(row(5))
+    dct.Add "wt", CDbl(row(6))
+    ' metal: door when 36 in. dia. and larger or >= 75 lb; HDPE: door when 48 in. dia. and larger
+    If galv Then
+        dct.Add "door", (rid >= 36 Or CDbl(row(6)) >= 75#)
+        dct.Add "mat", "Galvanized steel"
+    Else
+        dct.Add "door", (rid >= 48)
+        dct.Add "mat", "HDPE"
+    End If
+    Set TrashRackSpec = dct
 End Function
 
 Public Function PIPE_MATERIALS() As Variant
@@ -330,14 +398,21 @@ Public Function WATER_ITEM_TYPES() As Object
         Array("SideSlope", "s"), Array("Length_ft", "d"), Array("BottomElev_min", "d"), _
         Array("BottomElev_max", "d"), Array("Excavation_cy", "d"), Array("MinDepthReq_ft", "d"), _
         Array("DepthCheck", "s"), Array("VDOTReference", "s")))
+    dct.Add "SWM-Trash-Rack", Array("SWM Trash Rack", Array( _
+        Array("Standard", "s"), Array("Material", "s"), Array("RiserID_in", "d"), Array("RiserOD_in", "d"), _
+        Array("TopDia_A_in", "d"), Array("FrameDia_B_in", "d"), Array("SkirtHeight_C_in", "d"), _
+        Array("OpeningDepth_D_in", "d"), Array("BoltCircle_E_in", "d"), Array("Weight_lb", "d"), _
+        Array("MountingHardware", "s"), Array("AccessDoor", "s"), Array("AntiVortexPlate", "s"), _
+        Array("VDOTReference", "s")))
     Set WATER_ITEM_TYPES = dct
 End Function
 
 Public Function LEVEL_REFS() As Object
     Dim dct As Object
     Set dct = CreateObject("Scripting.Dictionary")
-    dct.Add "SWM-Riser-SWM1", "VDOT Std. SWM-1 riser"
-    dct.Add "SWM-Trash-Rack", "VDOT Std. SWM-1 trash rack"
+    dct.Add "SWM-Riser-SWM1", "VDOT Std. SWM-1 / SWM-DR riser"
+    dct.Add "SWM-Trash-Rack", "VDOT Std. SWM-DR trash rack"
+    dct.Add "SWM-Anti-Vortex", "VDOT Std. SWM-DR anti-vortex plate assembly"
     dct.Add "SWM-Cradle-SWMDR", "VDOT Std. SWM-DR concrete cradle"
     dct.Add "SWM-Barrel-RCP", "RCP barrel, rubber gasket joints (Sec. 11.6.4)"
     dct.Add "SWM-Seepage-Control", "Seepage control (Sec. 11.6.4)"

@@ -47,6 +47,9 @@ Public rin_g As Variant
 Public grade_rings As Variant      ' 0-based array of rings
 Public n_interior As Long
 Public riser_x As Double
+Public Circ As Boolean             ' Python self.circ (Std. SWM-DR circular riser)
+Public RackSpec As Object          ' Python self.rack (TrashRackSpec dictionary) or Nothing
+Public RiserLi As Double, RiserWi As Double, RiserT As Double
 Public Dia As Double               ' Python self.D (barrel inside diameter, ft)
 Public tw As Double
 Public OD As Double
@@ -447,14 +450,23 @@ Private Sub Compute()
     grade_rings = ColToArr(prof)
 
     ' ---- riser & barrel
-    t = PD("riser_t")
-    lo = PD("riser_li") + 2 * t: wo = PD("riser_wi") + 2 * t
+    Circ = StartsWith(PS("riser_shape"), "Circ")
+    If Circ Then
+        Set RackSpec = TrashRackSpec(PS("riser_id"), PS("rack_mat"))
+        RiserLi = RackSpec.Item("id") / 12#: RiserWi = RiserLi
+        RiserT = (RackSpec.Item("od") - RackSpec.Item("id")) / 24#
+    Else
+        Set RackSpec = Nothing
+        RiserLi = PD("riser_li"): RiserWi = PD("riser_wi"): RiserT = PD("riser_t")
+    End If
+    t = RiserT
+    lo = RiserLi + 2 * t: wo = RiserWi + 2 * t
     riser_x = bL / 2# - lo / 2# - 2#
     RPut "riser_outer", Array(lo, wo)
     Dia = PD("barrel_d_in") / 12#
     tw = (PD("barrel_d_in") / 12# + 1#) / 12#          ' ASTM C76 Wall B: t(in) = D(ft) + 1
     OD = Dia + 2 * tw
-    x_start = riser_x + PD("riser_li") / 2#
+    x_start = riser_x + RiserLi / 2#
     x_toe = emid(toe, 1)(0)
     x_end = MaxD(x_toe + 3#, emid(crest_out, 1)(0) + 3#)
     Lh = x_end - x_start
@@ -518,9 +530,14 @@ Private Sub PrincipalCapacity()
     Dim Db As Double, Ab As Double, L_b As Double, n As Double, Kp As Double, inv_o As Double
     Dim Hb As Double, Qb As Double
     h_w = MaxD(0#, PD("z_100") - PD("z_riser"))
-    Pw = 2# * (PD("riser_li") + PD("riser_wi"))
+    If Circ Then
+        Pw = PI_D * RiserLi
+        A_top = PI_D * RiserLi * RiserLi / 4#
+    Else
+        Pw = 2# * (RiserLi + RiserWi)
+        A_top = RiserLi * RiserWi
+    End If
     Qw = 3# * Pw * h_w ^ 1.5                                    ' sharp-crested weir, C = 3.0
-    A_top = PD("riser_li") * PD("riser_wi")
     If h_w > 0 Then Qo = 0.6 * A_top * Sqr(2 * G_ACC * h_w) Else Qo = 0#   ' riser top as orifice
     Db = PD("barrel_d_in") / 12#
     Ab = PI_D * Db * Db / 4#
@@ -692,16 +709,18 @@ End Function
 Private Sub Buoyancy()
     Dim t As Double, ro_ As Variant, lo As Double, wo As Double, bl_ As Double, bw_ As Double
     Dim h_wall As Double, v_walls As Double, v_base As Double, wgt As Double, h_sub As Double, uplift As Double
-    t = PD("riser_t")
+    Dim fA As Double
+    t = RiserT
     ro_ = R.Item("riser_outer")
     lo = ro_(0): wo = ro_(1)
     bl_ = lo + 2 * PD("base_proj"): bw_ = wo + 2 * PD("base_proj")
     h_wall = PD("z_riser") - PD("inv_in")
-    v_walls = (lo * wo - PD("riser_li") * PD("riser_wi")) * h_wall
+    If Circ Then fA = PI_D / 4# Else fA = 1#
+    v_walls = fA * (lo * wo - RiserLi * RiserWi) * h_wall
     v_base = bl_ * bw_ * PD("base_t")
     wgt = 150# * (v_walls + v_base)
     h_sub = MaxD(0#, MinD(PD("z_100"), PD("z_riser")) - PD("inv_in"))
-    uplift = 62.4 * (lo * wo * h_sub + v_base)
+    uplift = 62.4 * (fA * lo * wo * h_sub + v_base)
     If uplift > 0 Then RPut "buoy_fs", wgt / uplift Else RPut "buoy_fs", 99#
 End Sub
 
@@ -716,6 +735,27 @@ End Sub
 
 Private Function IIfS(ByVal cond As Boolean, ByVal a As String, ByVal b As String) As String
     If cond Then IIfS = a Else IIfS = b
+End Function
+
+' Python %g for the trash-rack inch dimensions
+Private Function GN(ByVal x As Double) As String
+    GN = Replace(CStr(x), ",", ".")
+End Function
+
+' Trash-rack description: long = check detail, short = summary row
+Private Function RackDesc(ByVal longForm As Boolean) As String
+    Dim s As String, rk As Object
+    Set rk = RackSpec
+    s = "A " & GN(rk.Item("A")) & """, B " & GN(rk.Item("B")) & """, C " & GN(rk.Item("C")) & _
+        """, D " & GN(rk.Item("D")) & """, E " & GN(rk.Item("E")) & """"
+    If longForm Then
+        s = rk.Item("mat") & " rack on " & GN(rk.Item("id")) & """ I.D. / " & GN(rk.Item("od")) & """ O.D. riser: " & s
+        If rk.Item("wt") > 0 Then s = s & ", approx. " & GN(rk.Item("wt")) & " lb"
+    Else
+        s = rk.Item("mat") & ": " & s
+        If rk.Item("wt") > 0 Then s = s & ", " & GN(rk.Item("wt")) & " lb"
+    End If
+    RackDesc = s
 End Function
 
 Private Sub ChecksGround()
@@ -954,8 +994,28 @@ Private Sub ChecksOutlet()
         F(RD("Qp"), 1) & " cfs (riser weir " & F(RD("Qp_weir"), 0) & ", riser orifice " & F(RD("Qp_orif"), 0) & _
         ", barrel pipe-flow " & F(RD("Qp_barrel"), 0) & " cfs)", "VESCH Std. 3.14 method"
     ok = (PD("z_wq") <= PD("z_riser") And PD("z_riser") <= PD("z_des"))
-    chk IIfS(ok, ST_PASS, ST_WARN), "Riser crest", "Std. SWM-1 riser crest El. " & F(PD("z_riser"), 2) & _
+    chk IIfS(ok, ST_PASS, ST_WARN), "Riser crest", IIfS(Circ, "Std. SWM-DR circular", "Std. SWM-1") & " riser crest El. " & F(PD("z_riser"), 2) & _
         " (between WQ and design WSEL)", ref & " Sec. 11.7.6.3"
+    If Circ Then
+        If PB("trash_rack") Then
+            chk ST_PASS, "Trash rack (Std. SWM-DR)", RackDesc(True), "VDOT Std. SWM-DR"
+            chk ST_INFO, "Trash rack mounting", RACK_HARDWARE(), "VDOT Std. SWM-DR"
+            If RackSpec.Item("door") Then
+                chk ST_INFO, "Trash rack access door", "Required (" & IIfS(StartsWith(RackSpec.Item("mat"), "Galv"), _
+                    "metal rack 36 in. dia. and larger or 75 lb and heavier", "HDPE rack 48 in. dia. and larger") & _
+                    "): hinged, lockable, min. 2' x 2' clear opening", "VDOT Std. SWM-DR"
+            Else
+                chk ST_PASS, "Trash rack access door", "Not required (" & IIfS(StartsWith(RackSpec.Item("mat"), "Galv"), _
+                    "metal rack under 36 in. and under 75 lb", "HDPE rack under 48 in.") & ")", "VDOT Std. SWM-DR"
+            End If
+        Else
+            chk ST_WARN, "Trash rack (Std. SWM-DR)", "No trash rack on the circular riser", "VDOT Std. SWM-DR"
+        End If
+    End If
+    If PB("anti_vortex") Then
+        chk ST_INFO, "Anti-vortex plate assembly", _
+            "Mounted on top of the riser as specified on plans; cost incl. in SWM structure bid price", "VDOT Std. SWM-DR"
+    End If
     ok = StartsWith(PS("pipe_mat"), "RCP - rubber")
     chk IIfS(ok, ST_PASS, ST_FAIL), "Barrel pipe material", PS("pipe_mat"), ref & " Sec. 11.6.4"
     chk IIfS(PB("cradle"), ST_PASS, ST_FAIL), "Concrete cradle", _
@@ -1296,22 +1356,31 @@ Private Function TrenchRing(cl As Variant, ByVal off As Double, ByVal dz As Doub
 End Function
 
 Private Sub BuildRiser()
-    Dim riser As clsMeshPart, orf As clsMeshPart, rack As clsMeshPart
+    Dim riser As clsMeshPart, orf As clsMeshPart, rack As clsMeshPart, av As clsMeshPart
     Dim li As Double, wi As Double, xr As Double, wo As Double, bp As Double
     Dim bar As Double, k As Long, yy As Double, hw As Double, zt As Double, zb As Double, ys As Double, kk As Long
-    Set riser = NewPart("Riser SWM-1", "SWM-Riser-SWM1", RGB3(190, 190, 186), 0#)
-    bpT = PD("riser_t")
-    li = PD("riser_li"): wi = PD("riser_wi")
+    Dim UX As Variant, UY As Variant, UZ As Variant, rack_top As Double
+    Dim rkA As Double, rkB As Double, rkC As Double, rkD As Double, rkE As Double, Rr As Double
+    Dim nb As Long, th As Double, bx As Double, by_ As Double, hx As Double, hy As Double, hd As Double
+    Dim zp As Double, pt As Double, Rp As Double, dd As Variant
+    Set riser = NewPart(IIfS(Circ, "Riser SWM-DR", "Riser SWM-1"), "SWM-Riser-SWM1", RGB3(190, 190, 186), 0#)
+    bpT = RiserT
+    li = RiserLi: wi = RiserWi
     xr = riser_x
     bpLi = li
     bpLo = li + 2 * bpT: wo = wi + 2 * bpT
     bpZ0 = PD("inv_in"): bpZ1 = PD("z_riser")
     bpX0 = xr - bpLo / 2: bpX1 = xr + bpLo / 2
     bpY0 = -wo / 2: bpY1 = wo / 2
-    riser.AddBox bpX0, bpX1, bpY0, bpY0 + bpT, bpZ0, bpZ1
-    riser.AddBox bpX0, bpX1, bpY1 - bpT, bpY1, bpZ0, bpZ1
-    riser.AddBox bpX0, bpX0 + bpT, bpY0 + bpT, bpY1 - bpT, bpZ0, bpZ1
-    riser.AddBox bpX1 - bpT, bpX1, bpY0 + bpT, bpY1 - bpT, bpZ0, bpZ1
+    UX = P3(1#, 0#, 0#): UY = P3(0#, 1#, 0#): UZ = P3(0#, 0#, 1#)
+    If Circ Then
+        add_annular_tube riser, P3(xr, 0#, bpZ0), UX, UY, UZ, bpZ1 - bpZ0, li / 2#, 0, bpLo / 2#, 32
+    Else
+        riser.AddBox bpX0, bpX1, bpY0, bpY0 + bpT, bpZ0, bpZ1
+        riser.AddBox bpX0, bpX1, bpY1 - bpT, bpY1, bpZ0, bpZ1
+        riser.AddBox bpX0, bpX0 + bpT, bpY0 + bpT, bpY1 - bpT, bpZ0, bpZ1
+        riser.AddBox bpX1 - bpT, bpX1, bpY0 + bpT, bpY1 - bpT, bpZ0, bpZ1
+    End If
     bp = PD("base_proj")
     riser.AddBox bpX0 - bp, bpX1 + bp, bpY0 - bp, bpY1 + bp, bpZ0 - PD("base_t"), bpZ0
 
@@ -1321,18 +1390,57 @@ Private Sub BuildRiser()
     bpZc = RD("orifice_inv") + bpDo / 2#
     add_cylinder orf, P3(bpX0 - 0.05, 0#, bpZc), P3(bpX0 + bpT + 0.05, 0#, bpZc), bpDo / 2#, 16
 
+    rack_top = bpZ1
     If PB("trash_rack") Then
         Set rack = NewPart("Trash rack", "SWM-Trash-Rack", RGB3(70, 70, 74), 0#)
         bar = 0.08
-        k = 0
-        yy = bpY0
-        Do While yy <= bpY1 + 0.000001                   ' top grate bars
-            rack.AddBox bpX0, bpX1, yy - bar / 2, yy + bar / 2, bpZ1, bpZ1 + 0.25
-            yy = yy + 0.5
-            k = k + 1
-        Loop
-        rack.AddBox bpX0, bpX0 + bar, bpY0, bpY1, bpZ1, bpZ1 + 0.25
-        rack.AddBox bpX1 - bar, bpX1, bpY0, bpY1, bpZ1, bpZ1 + 0.25
+        If Circ Then
+            ' Std. SWM-DR rack (schematic): skirt C over the riser top, frame ring B on the crest,
+            ' bars of opening depth D at top dia. A, top grate, 8 adhesive bolts on bolt circle E
+            rkA = RackSpec.Item("A") / 12#: rkB = RackSpec.Item("B") / 12#: rkC = RackSpec.Item("C") / 12#
+            rkD = RackSpec.Item("D") / 12#: rkE = RackSpec.Item("E") / 12#
+            Rr = MaxD(rkA / 2#, bpLo / 2# + 0.06)
+            add_annular_tube rack, P3(xr, 0#, bpZ1 - rkC), UX, UY, UZ, rkC, bpLo / 2# + 0.01, 0, Rr, 32
+            add_annular_tube rack, P3(xr, 0#, bpZ1), UX, UY, UZ, 0.17, MaxD(rkB / 2# - 0.17, 0.1), 0, rkB / 2#, 32
+            nb = Int(2# * PI_D * Rr / 0.5)
+            If nb < 12 Then nb = 12
+            For k = 0 To nb - 1
+                th = 2# * PI_D * k / nb
+                bx = xr + (Rr - 0.04) * Cos(th): by_ = (Rr - 0.04) * Sin(th)
+                add_cylinder rack, P3(bx, by_, bpZ1), P3(bx, by_, bpZ1 + rkD), 0.04, 6
+            Next k
+            zt = bpZ1 + rkD
+            add_annular_tube rack, P3(xr, 0#, zt), UX, UY, UZ, bar, Rr - 0.12, 0, Rr, 32
+            yy = -Rr + 0.25
+            Do While yy < Rr - 0.1
+                hx = Sqr(MaxD(Rr * Rr - yy * yy, 0#)) - 0.06
+                rack.AddBox xr - hx, xr + hx, yy - bar / 2, yy + bar / 2, zt, zt + bar
+                yy = yy + 0.5
+            Loop
+            For k = 0 To 7
+                th = 2# * PI_D * k / 8# + PI_D / 8#
+                bx = xr + rkE / 2# * Cos(th): by_ = rkE / 2# * Sin(th)
+                add_cylinder rack, P3(bx, by_, bpZ1 + 0.25 - 0.5), P3(bx, by_, bpZ1 + 0.25), 0.25 / 12#, 8
+            Next k
+            rack_top = zt + bar
+            If RackSpec.Item("door") Then             ' hinged lockable access door, 2' x 2' clear opening
+                hd = 1# + bar
+                For Each dd In Array(Array(-hd, hd, -hd, -1#), Array(-hd, hd, 1#, hd), Array(-hd, -1#, -1#, 1#), Array(1#, hd, -1#, 1#))
+                    rack.AddBox xr + dd(0), xr + dd(1), dd(2), dd(3), rack_top, rack_top + bar
+                Next dd
+                add_cylinder rack, P3(xr - hd, -1#, rack_top + bar * 1.5), P3(xr - hd, 1#, rack_top + bar * 1.5), 0.05, 8
+                rack_top = rack_top + bar
+            End If
+        Else
+            yy = bpY0
+            Do While yy <= bpY1 + 0.000001                   ' top grate bars
+                rack.AddBox bpX0, bpX1, yy - bar / 2, yy + bar / 2, bpZ1, bpZ1 + 0.25
+                yy = yy + 0.5
+            Loop
+            rack.AddBox bpX0, bpX0 + bar, bpY0, bpY1, bpZ1, bpZ1 + 0.25
+            rack.AddBox bpX1 - bar, bpX1, bpY0, bpY1, bpZ1, bpZ1 + 0.25
+            rack_top = bpZ1 + 0.25
+        End If
         hw = MaxD(1#, bpDo + 1#)                         ' WQ orifice cage
         zt = bpZc + hw
         zb = MaxD(RD("orifice_inv") - 0.25, bpZ0)
@@ -1346,6 +1454,23 @@ Private Sub BuildRiser()
             If kk = 0 Then ys = -hw Else ys = hw
             rack.AddBox bpX0 - 1#, bpX0, ys - bar / 2, ys + bar / 2, zb, zt
         Next kk
+    End If
+
+    If PB("anti_vortex") Then
+        ' anti-vortex plate assembly on top of the riser: horizontal plate on crossed splitter plates
+        Set av = NewPart("Anti-vortex plate", "SWM-Anti-Vortex", RGB3(110, 110, 116), 0#)
+        zp = MaxD(bpZ1 + 1#, rack_top + 0.25)
+        pt = 0.04
+        If Circ Then
+            Rp = MaxD(RackSpec.Item("A") / 24#, bpLo / 2#) + 0.5
+            add_cylinder av, P3(xr, 0#, zp), P3(xr, 0#, zp + pt), Rp, 32
+            hx = Rp * 0.7: hy = hx
+        Else
+            av.AddBox bpX0 - 0.5, bpX1 + 0.5, bpY0 - 0.5, bpY1 + 0.5, zp, zp + pt
+            hx = bpLo / 2#: hy = wo / 2#
+        End If
+        av.AddBox xr - hx, xr + hx, -pt / 2, pt / 2, bpZ1, zp
+        av.AddBox xr - pt / 2, xr + pt / 2, -hy, hy, bpZ1, zp
     End If
 End Sub
 
@@ -1637,6 +1762,30 @@ Public Function water_items() As Object
         vals.Item("DepthCheck") = IIfS(dT >= 4# - 0.000001, "PASS", "WARN - less than 4 ft")
         vals.Item("VDOTReference") = "VDOT Drainage Manual Ch. 11, Sec. 11.6.4"
         outD.Add "SWM-Cutoff-Trench", vals
+    End If
+    If PB("trash_rack") Then
+        Set vals = CreateObject("Scripting.Dictionary")
+        If Circ Then
+            vals.Item("Standard") = "VDOT Std. SWM-DR (circular riser)"
+            vals.Item("Material") = RackSpec.Item("mat")
+            vals.Item("RiserID_in") = RackSpec.Item("id")
+            vals.Item("RiserOD_in") = RackSpec.Item("od")
+            vals.Item("TopDia_A_in") = RackSpec.Item("A")
+            vals.Item("FrameDia_B_in") = RackSpec.Item("B")
+            vals.Item("SkirtHeight_C_in") = RackSpec.Item("C")
+            vals.Item("OpeningDepth_D_in") = RackSpec.Item("D")
+            vals.Item("BoltCircle_E_in") = RackSpec.Item("E")
+            vals.Item("MountingHardware") = RACK_HARDWARE()
+            vals.Item("AccessDoor") = IIfS(RackSpec.Item("door"), "Required - hinged, lockable, min. 2' x 2' clear opening", "Not required")
+            vals.Item("AntiVortexPlate") = IIfS(PB("anti_vortex"), "Yes", "No")
+            vals.Item("VDOTReference") = "VDOT Std. SWM-DR"
+            If RackSpec.Item("wt") > 0 Then vals.Item("Weight_lb") = RackSpec.Item("wt")
+        Else
+            vals.Item("Standard") = "VDOT Std. SWM-1 (rectangular riser) top grate + WQ orifice cage"
+            vals.Item("AntiVortexPlate") = IIfS(PB("anti_vortex"), "Yes", "No")
+            vals.Item("VDOTReference") = "VDOT Std. SWM-1"
+        End If
+        outD.Add "SWM-Trash-Rack", vals
     End If
     Set water_items = outD
 End Function
@@ -2085,8 +2234,13 @@ Public Function summary_rows() As Collection
         s = "-"
     End If
     rows.Add Array("Auxiliary spillway width", s)
-    rows.Add Array("Riser crest (SWM-1)", F(PD("z_riser"), 2))
-    rows.Add Array("Riser inside", F(PD("riser_li"), 1) & " x " & F(PD("riser_wi"), 1) & " ft, wall " & F(PD("riser_t"), 2) & " ft")
+    rows.Add Array(IIfS(Circ, "Riser crest (SWM-DR)", "Riser crest (SWM-1)"), F(PD("z_riser"), 2))
+    If Circ Then
+        rows.Add Array("Riser inside", IntS(RackSpec.Item("id")) & " in. I.D. / " & IntS(RackSpec.Item("od")) & _
+                       " in. O.D. circular, wall " & F(RiserT, 2) & " ft")
+    Else
+        rows.Add Array("Riser inside", F(RiserLi, 1) & " x " & F(RiserWi, 1) & " ft, wall " & F(RiserT, 2) & " ft")
+    End If
     rows.Add Array("Barrel", IntS(PD("barrel_d_in")) & " in. RCP, wall " & F(tw * 12, 2) & " in., L = " & _
                    F(RD("barrel_L"), 1) & " ft @ " & F(PD("barrel_s"), 2) & "%")
     rows.Add Array("Barrel inverts", "in " & F(PD("inv_in"), 2) & " / out " & F(inv_out, 2))
@@ -2110,6 +2264,14 @@ Public Function summary_rows() As Collection
     rows.Add Array("Embankment (fill)", F(RD("fill_cy"), 0) & " CY")
     If StartsWith(PS("seepage"), "Anti") Then
         rows.Add Array("Anti-seep collars", IntS(RD("n_collars")) & " @ " & F(PD("collar_p"), 1) & " ft projection")
+    End If
+    If PB("trash_rack") And Circ Then
+        rows.Add Array("Trash rack (SWM-DR)", RackDesc(False))
+        rows.Add Array("Rack mounting", "8 - 1/2"" x 6"" adhesive bolts on E")
+        rows.Add Array("Rack access door", IIfS(RackSpec.Item("door"), "Req'd, lockable 2' x 2' min.", "Not required"))
+    End If
+    If PB("anti_vortex") Then
+        rows.Add Array("Anti-vortex plate", "Provided (on top of riser)")
     End If
     If PB("forebay") Then
         rows.Add Array("Forebay", F(RD("fb_L"), 0) & " ft long, " & F(RD("fb_V"), 0) & " cf")

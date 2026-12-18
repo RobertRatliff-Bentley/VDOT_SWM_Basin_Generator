@@ -39,8 +39,11 @@ End Sub
 
 ' Python add(pts)
 Public Sub AddFace(ptsIn As Variant)
+    ' Scalar maths (no temporary vector arrays): this runs for every face of every mesh.
     Dim n As Long, i As Long, cnt As Long, lb As Long
-    Dim q() As Variant, nrm As Variant
+    Dim q() As Variant, a As Variant, b As Variant
+    Dim dx As Double, dy As Double, dz As Double, ux As Double, uy As Double, uz As Double
+    Dim vx As Double, vy As Double, vz As Double, nx As Double, ny As Double, nz As Double
     n = modGeom.NPts(ptsIn)
     If n = 0 Then Exit Sub
     lb = LBound(ptsIn)
@@ -49,20 +52,33 @@ Public Sub AddFace(ptsIn As Variant)
     For i = 0 To n - 1
         If i = 0 Then
             q(cnt) = ptsIn(lb): cnt = cnt + 1
-        ElseIf v_len(v_sub(ptsIn(lb + i), ptsIn(lb + i - 1))) > 0.000001 Then
-            q(cnt) = ptsIn(lb + i): cnt = cnt + 1
+        Else
+            a = ptsIn(lb + i): b = ptsIn(lb + i - 1)
+            dx = a(0) - b(0): dy = a(1) - b(1): dz = a(2) - b(2)
+            If Sqr(dx * dx + dy * dy + dz * dz) > 0.000001 Then
+                q(cnt) = a: cnt = cnt + 1
+            End If
         End If
     Next i
     If cnt > 2 Then
-        If v_len(v_sub(q(0), q(cnt - 1))) < 0.000001 Then cnt = cnt - 1
+        a = q(0): b = q(cnt - 1)
+        dx = a(0) - b(0): dy = a(1) - b(1): dz = a(2) - b(2)
+        If Sqr(dx * dx + dy * dy + dz * dz) < 0.000001 Then cnt = cnt - 1
     End If
     If cnt < 3 Then Exit Sub
     ' Drop degenerate (zero-area) faces
-    nrm = P3(0#, 0#, 0#)
+    a = q(0)
+    b = q(1)
+    ux = b(0) - a(0): uy = b(1) - a(1): uz = b(2) - a(2)
     For i = 1 To cnt - 2
-        nrm = v_add(nrm, v_cross(v_sub(q(i), q(0)), v_sub(q(i + 1), q(0))))
+        b = q(i + 1)
+        vx = b(0) - a(0): vy = b(1) - a(1): vz = b(2) - a(2)
+        nx = nx + (uy * vz - uz * vy)
+        ny = ny + (uz * vx - ux * vz)
+        nz = nz + (ux * vy - uy * vx)
+        ux = vx: uy = vy: uz = vz
     Next i
-    If v_len(nrm) < 0.000001 Then Exit Sub
+    If Sqr(nx * nx + ny * ny + nz * nz) < 0.000001 Then Exit Sub
     ReDim Preserve q(0 To cnt - 1)
     Faces.Add q
 End Sub

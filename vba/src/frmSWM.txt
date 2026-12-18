@@ -284,6 +284,7 @@ Private Sub BeforeClose()
     If mClosing Then Exit Sub
     mClosing = True
     modMain.SWM_CancelTimer
+    modPreview.ShutdownPreview
     SaveGeometry
     If Len(mPickMode) > 0 Then
         On Error Resume Next
@@ -2311,6 +2312,7 @@ Private Function MeasDim(vals As Object, ByVal attr As String, ByVal axis As Str
     Next k
     vv.Item(axis) = v
     Set ds = New clsBasinDesign
+    ds.GeomOnly = True
     ds.Init vv, mTin
     bb = BBoxOf(RingOf(ds, attr))
     If idx = 0 Then MeasDim = bb(2) - bb(0) Else MeasDim = bb(3) - bb(1)

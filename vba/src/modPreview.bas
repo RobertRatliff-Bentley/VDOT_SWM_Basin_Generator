@@ -341,16 +341,18 @@ End Function
 Private Function pvBegin(ByVal wPx As Long, ByVal hPx As Long) As Boolean
     Dim si As pvGdipIn, fmt0 As LongPtr
     pvBegin = False
-    If mTok <> 0 Then pvFinish
+    pvFinish
     If wPx < 1 Then wPx = 1
     If hPx < 1 Then hPx = 1
     mW = wPx: mH = hPx
     mZoom = 1#: mPanX = 0#: mPanY = 0#
-    si.GdiplusVersion = 1
-    mTok = 0
-    If GdiplusStartup(mTok, si, 0) <> 0 Then
-        mTok = 0
-        Exit Function
+    ' GDI+ stays started between renders (ShutdownPreview releases it)
+    If mTok = 0 Then
+        si.GdiplusVersion = 1
+        If GdiplusStartup(mTok, si, 0) <> 0 Then
+            mTok = 0
+            Exit Function
+        End If
     End If
     If GdipCreateBitmapFromScan0(wPx, hPx, 0, PIXFMT_24RGB, 0, mBmp) <> 0 Then
         mBmp = 0
@@ -384,8 +386,13 @@ Private Sub pvFinish()
     If mFamAri <> 0 Then GdipDeleteFontFamily mFamAri
     If mG <> 0 Then GdipDeleteGraphics mG
     If mBmp <> 0 Then GdipDisposeImage mBmp
+    mFmt = 0: mFamSeg = 0: mFamAri = 0: mG = 0: mBmp = 0
+End Sub
+
+Public Sub ShutdownPreview()
+    pvFinish
     If mTok <> 0 Then GdiplusShutdown mTok
-    mFmt = 0: mFamSeg = 0: mFamAri = 0: mG = 0: mBmp = 0: mTok = 0
+    mTok = 0
 End Sub
 
 Private Function pvFamily(ByVal nm As String) As LongPtr

@@ -360,9 +360,9 @@ End Function
 ' Plan (XY-projected) area of a part in sq ft: a flat surface gives its own area; a closed
 ' solid gives its footprint (the larger of the up- and down-facing projected areas).
 Public Function part_plan_area(part As clsMeshPart) As Double
-    Dim up As Double, dn As Double, fi As Long, fc_ As Variant, s As Double, n As Long, i As Long, i2 As Long
-    For fi = 1 To part.Faces.Count
-        fc_ = part.Faces.Item(fi)
+    Dim up As Double, dn As Double, fi As Long, fc_ As Variant, s As Double, n As Long, i As Long, i2 As Long, fv As Variant
+    For Each fv In part.Faces
+        fc_ = fv
         s = 0#
         n = modGeom.NPts(fc_)
         For i = 0 To n - 1
@@ -374,6 +374,6 @@ Public Function part_plan_area(part As clsMeshPart) As Double
         Else
             dn = dn - s / 2#
         End If
-    Next fi
+    Next fv
     part_plan_area = MaxD(up, dn)
 End Function

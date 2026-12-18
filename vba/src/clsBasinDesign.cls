@@ -56,15 +56,25 @@ Public OD As Double
 Public x_start As Double
 Public x_end As Double
 Public inv_out As Double
+' Set before Init: plan rings only (R0, R_top_in, crest_out, toe); skips hydraulics/storage/checks.
+' Used by the Dimensions-tab solver, which only measures ring bounding boxes.
+Public GeomOnly As Boolean
 
 ' ---- private state
 Private mC As Double, mS As Double
+Private mX0 As Double, mY0 As Double, mZeg As Double, mGx As Double, mGy As Double, mTinOn As Boolean  ' zg() caches
 Private mInvOutSet As Boolean
 ' bisect callback state
 Private bsI As Long, bsSign As Double, bsMe As Double
 Private dlP0 As Double, dlP1 As Double, dlP2 As Double, dlDx As Double, dlDy As Double, dlDz As Double
 ' build_parts shared state
 Private mParts As Collection
+Private mCtAnn As Variant, mCtAnnOk As Boolean   ' contour_annotation cache (reset by Init)
+Private mGrade As clsMeshPart                     ' finished-grade mesh cache (reset by Init)
+Private mCkM As Long, mCkNK As Long, mCkBucket() As Long, mCkX() As Double, mCkY() As Double, mCkNextK() As Long
+Private mCkHead() As Long, mCkTail() As Long, mCeSeg() As Long, mCeEnd() As Long, mCeNext() As Long
+Private mArN As Long, mArBN As Long                ' area() scalar caches of R0 / bench_out (reset by Init)
+Private mArX() As Double, mArY() As Double, mArZ() As Double, mArBX() As Double, mArBY() As Double
 Private bpX0 As Double, bpX1 As Double, bpY0 As Double, bpY1 As Double, bpZ0 As Double, bpZ1 As Double
 Private bpT As Double, bpLo As Double, bpLi As Double, bpZc As Double, bpDo As Double
 Private bpPa As Variant, bpU As Variant, bpV As Variant, bpW As Variant, bpLp As Double, bpRo As Double
@@ -82,6 +92,9 @@ End Sub
 
 ' Python __init__(p, ground=None)
 Public Sub Init(params As Object, ground As clsGroundTIN)
+    mCtAnnOk = False
+    Set mGrade = Nothing
+    mArN = 0: mArBN = 0
     Dim k As Variant, a As Double
     Set P = DefaultParams()
     If Not params Is Nothing Then
@@ -98,6 +111,9 @@ Public Sub Init(params As Object, ground As clsGroundTIN)
     End If
     a = Rad(PD("rotation"))
     mC = Cos(a): mS = Sin(a)
+    mX0 = PD("x0"): mY0 = PD("y0")
+    mZeg = PD("z_eg"): mGx = PD("gx"): mGy = PD("gy")
+    mTinOn = Not (Tin Is Nothing)
     Compute
 End Sub
 
@@ -179,13 +195,12 @@ Public Function emid(ring As Variant, ByVal eIdx As Long) As Variant
 End Function
 
 Public Function zg(ByVal x As Double, ByVal y As Double) As Double
-    Dim wp As Variant
-    If Not Tin Is Nothing Then
-        wp = to_world(x, y)
-        zg = Tin.Z(wp(0), wp(1))
+    ' = Tin.Z(to_world(x, y)) or the planar ground, using values cached by Init
+    If mTinOn Then
+        zg = Tin.Z(mX0 + x * mC - y * mS, mY0 + x * mS + y * mC)
         Exit Function
     End If
-    zg = PD("z_eg") - PD("gx") / 100# * x - PD("gy") / 100# * y
+    zg = mZeg - mGx / 100# * x - mGy / 100# * y
 End Function
 
 ' Horizontal interior ring (finished grade) at elevation z.
@@ -229,14 +244,106 @@ Public Function water_poly(ByVal zz As Double) As Variant
 End Function
 
 Public Function area(ByVal zz As Double) As Double
-    Dim poly As Variant
-    poly = water_poly(zz)
-    If modGeom.NPts(poly) >= 3 Then
-        area = poly_area_xy(poly)
+    ' = poly_area_xy(water_poly(zz)), evaluated on cached Double arrays with the exact same
+    ' arithmetic as offset_ring / clip_halfplane_x (called hundreds of times per design).
+    Dim zc As Double, slopeMode As Boolean, dist As Double, mSl As Double, n As Long, i As Long, i2 As Long
+    Dim lpx() As Double, lpy() As Double, ldx() As Double, ldy() As Double, vx() As Double, vy() As Double
+    Dim ax As Double, ay As Double, bx As Double, by_ As Double, dx As Double, dy As Double, ln As Double
+    Dim ux As Double, uy As Double, nx As Double, ny As Double, da As Double, db As Double
+    Dim qx As Double, qy As Double, ip As Long, den As Double, t As Double, xw As Double
+    Dim cx() As Double, cy() As Double, cnt As Long, cin As Boolean, nin As Boolean, a As Double
+    area = 0#
+    If zz <= z_out + 0.000001 Then Exit Function
+    zc = MinD(zz, z_top)
+    If mArN = 0 Then AreaCache
+    mSl = PD("m_in")
+    If has_bench And zc > z_bench + 0.000001 Then
+        slopeMode = False
+        dist = mSl * (zc - z_bench)
+        n = mArBN
     Else
-        area = 0#
+        slopeMode = True
+        n = mArN
     End If
+    If n = 0 Then Exit Function
+    ReDim lpx(0 To n - 1): ReDim lpy(0 To n - 1): ReDim ldx(0 To n - 1): ReDim ldy(0 To n - 1)
+    For i = 0 To n - 1
+        i2 = (i + 1) Mod n
+        If slopeMode Then
+            ax = mArX(i): ay = mArY(i): bx = mArX(i2): by_ = mArY(i2)
+        Else
+            ax = mArBX(i): ay = mArBY(i): bx = mArBX(i2): by_ = mArBY(i2)
+        End If
+        dx = bx - ax: dy = by_ - ay
+        ln = Hypot(dx, dy)
+        ux = dx / ln: uy = dy / ln
+        nx = uy: ny = -ux
+        If slopeMode Then
+            da = mSl * (zc - mArZ(i))
+            db = mSl * (zc - mArZ(i2))
+        Else
+            da = dist: db = dist
+        End If
+        lpx(i) = ax + nx * da: lpy(i) = ay + ny * da
+        qx = bx + nx * db: qy = by_ + ny * db
+        ldx(i) = qx - lpx(i): ldy(i) = qy - lpy(i)
+    Next i
+    ReDim vx(0 To n - 1): ReDim vy(0 To n - 1)
+    For i = 0 To n - 1
+        ip = (i - 1 + n) Mod n
+        den = ldx(ip) * ldy(i) - ldy(ip) * ldx(i)
+        If Abs(den) < 0.000000000001 Then
+            vx(i) = lpx(i): vy(i) = lpy(i)
+        Else
+            t = ((lpx(i) - lpx(ip)) * ldy(i) - (lpy(i) - lpy(ip)) * ldx(i)) / den
+            vx(i) = lpx(ip) + t * ldx(ip): vy(i) = lpy(ip) + t * ldy(ip)
+        End If
+    Next i
+    ' clip to x >= x_wet(zz)
+    xw = x_wet(zz)
+    ReDim cx(0 To 2 * n): ReDim cy(0 To 2 * n)
+    cnt = 0
+    For i = 0 To n - 1
+        i2 = (i + 1) Mod n
+        cin = (vx(i) >= xw): nin = (vx(i2) >= xw)
+        If cin Then
+            cx(cnt) = vx(i): cy(cnt) = vy(i): cnt = cnt + 1
+        End If
+        If cin <> nin Then
+            ' every intermediate stored to a Double, matching the Variant math of clip_halfplane_x / lerp3
+            qx = xw - vx(i): qy = vx(i2) - vx(i): t = qx / qy
+            qx = qy * t: cx(cnt) = vx(i) + qx
+            qy = vy(i2) - vy(i): qy = qy * t: cy(cnt) = vy(i) + qy
+            cnt = cnt + 1
+        End If
+    Next i
+    If cnt < 3 Then Exit Function
+    a = 0#
+    For i = 0 To cnt - 1
+        i2 = (i + 1) Mod cnt
+        a = a + (cx(i) * cy(i2) - cx(i2) * cy(i))
+    Next i
+    area = Abs(a) * 0.5
 End Function
+
+Private Sub AreaCache()
+    Dim i As Long
+    mArN = modGeom.NPts(R0)
+    If mArN > 0 Then
+        ReDim mArX(0 To mArN - 1): ReDim mArY(0 To mArN - 1): ReDim mArZ(0 To mArN - 1)
+        For i = 0 To mArN - 1
+            mArX(i) = R0(i)(0): mArY(i) = R0(i)(1): mArZ(i) = R0(i)(2)
+        Next i
+    End If
+    mArBN = 0
+    If has_bench Then mArBN = modGeom.NPts(bench_out)
+    If mArBN > 0 Then
+        ReDim mArBX(0 To mArBN - 1): ReDim mArBY(0 To mArBN - 1)
+        For i = 0 To mArBN - 1
+            mArBX(i) = bench_out(i)(0): mArBY(i) = bench_out(i)(1)
+        Next i
+    End If
+End Sub
 
 Public Function volume_between(ByVal z1 As Double, ByVal z2 As Double, Optional ByVal dz As Double = 0.05) As Double
     Dim n As Long, hh As Double, v As Double, a_prev As Double, a_cur As Double, k As Long
@@ -350,6 +457,7 @@ Private Sub Compute()
         bench_in = offset_ring(R0, 0#, zb, True, PD("m_in"))
         bench_out = offset_ring(bench_in, PD("bench_w"), zb)
     End If
+    mArN = 0: mArBN = 0
 
     ' ---- emergency spillway crest
     If PB("es") Then
@@ -385,6 +493,7 @@ Private Sub Compute()
         toeA(i) = P3(q(0), q(1), z_top + sgnV * dlt / m_e)
     Next i
     toe = toeA
+    If GeomOnly Then Exit Sub
     fill_v = fv
     has_berm = False
     For i = 0 To NV - 1
@@ -653,14 +762,12 @@ End Sub
 
 ' Cut / fill by integrating the finished grade surface against existing ground.
 Private Sub Volumes()
-    Dim cut As Double, fil As Double, part As clsMeshPart, fi As Long, fc_ As Variant
+    Dim cut As Double, fil As Double, part As clsMeshPart, fi As Long, fc_ As Variant, fv As Variant
     Dim k As Long, nf As Long, h0 As Double, h1 As Double, h2 As Double, ar As Double
     Dim q0 As Variant, q1 As Variant, q2 As Variant, pos As Double, neg As Double
-    Set part = New clsMeshPart
-    part.Init "tmp", "", Array(0&, 0&, 0&)
-    BuildGrade part
-    For fi = 1 To part.Faces.Count
-        fc_ = part.Faces.Item(fi)
+    Set part = GradeMesh()
+    For Each fv In part.Faces
+        fc_ = fv
         nf = modGeom.NPts(fc_)
         For k = 1 To nf - 2
             q0 = fc_(0): q1 = fc_(k): q2 = fc_(k + 1)
@@ -676,7 +783,7 @@ Private Sub Volumes()
                 cut = cut + ar * neg
             End If
         Next k
-    Next fi
+    Next fv
     RPut "fill_cy", fil / 27#
     RPut "cut_cy", cut / 27#
 End Sub
@@ -1229,6 +1336,16 @@ Private Sub Sweep(part As clsMeshPart, rings As Variant, ByVal closedProfile As 
         Next j
     Next s_
 End Sub
+
+' Finished-grade mesh shared by Volumes and proposed_contours (built once per design).
+Private Function GradeMesh() As clsMeshPart
+    If mGrade Is Nothing Then
+        Set mGrade = New clsMeshPart
+        mGrade.Init "tmp", "", Array(0&, 0&, 0&)
+        BuildGrade mGrade
+    End If
+    Set GradeMesh = mGrade
+End Function
 
 Private Sub BuildGrade(part As clsMeshPart)
     Sweep part, grade_rings, False, 1, True
@@ -1846,7 +1963,7 @@ End Function
 ' Slice the finished-grade surface at the contour interval.
 ' Returns Collection of Array(z, is_major, pts) in local basin coordinates.
 Public Function proposed_contours() As Collection
-    Dim outC As Collection, iv As Double, maj As Double, part As clsMeshPart, fi As Long, fc_ As Variant
+    Dim outC As Collection, iv As Double, maj As Double, part As clsMeshPart, fi As Long, fc_ As Variant, fv As Variant
     Dim nf As Long, k As Long, nT As Long, tx() As Double, ty() As Double, tz() As Double
     Dim zmn As Double, zmx As Double, k0 As Long, k1 As Long, kk As Long, zz As Double, ze As Double
     Dim segs As Collection, t As Long, eI As Long, ia As Long, ib As Long, nh As Long, u As Double
@@ -1855,22 +1972,20 @@ Public Function proposed_contours() As Collection
     Set outC = New Collection
     iv = MaxD(CDbl(P.Item("ct_int")), 0.01)
     maj = iv * MaxD(CDbl(Fix(CDbl(P.Item("ct_major")))), 1#)
-    Set part = New clsMeshPart
-    part.Init "tmp", "", Array(0&, 0&, 0&)
-    BuildGrade part
+    Set part = GradeMesh()
     nT = 0
-    For fi = 1 To part.Faces.Count
-        nf = modGeom.NPts(part.Faces.Item(fi))
+    For Each fv In part.Faces
+        nf = modGeom.NPts(fv)
         If nf > 2 Then nT = nT + nf - 2
-    Next fi
+    Next fv
     If nT = 0 Then
         Set proposed_contours = outC
         Exit Function
     End If
     ReDim tx(0 To 3 * nT - 1): ReDim ty(0 To 3 * nT - 1): ReDim tz(0 To 3 * nT - 1)
     t = 0
-    For fi = 1 To part.Faces.Count
-        fc_ = part.Faces.Item(fi)
+    For Each fv In part.Faces
+        fc_ = fv
         nf = modGeom.NPts(fc_)
         For k = 1 To nf - 2
             tx(3 * t) = fc_(0)(0): ty(3 * t) = fc_(0)(1): tz(3 * t) = fc_(0)(2)
@@ -1878,7 +1993,7 @@ Public Function proposed_contours() As Collection
             tx(3 * t + 2) = fc_(k + 1)(0): ty(3 * t + 2) = fc_(k + 1)(1): tz(3 * t + 2) = fc_(k + 1)(2)
             t = t + 1
         Next k
-    Next fi
+    Next fv
     Set proposed_contours = SliceTris(tx, ty, tz, nT, iv, maj)
 End Function
 
@@ -1956,28 +2071,50 @@ Private Function SliceTris(tx() As Double, ty() As Double, tz() As Double, ByVal
     k0 = CLng(Fix(Ceil(zmn / iv - 0.000000001)))
     k1 = CLng(Fix(Floor(zmx / iv + 0.000000001)))
     If k1 - k0 > 1000 Then Exit Function
+    If k1 < k0 Then Exit Function
+    ' single pass over the triangles, bucketing segments by contour level (same order per level)
+    Dim bk() As Collection, tmn As Double, tmx As Double, ka As Long, kb As Long
+    ReDim bk(k0 To k1)
+    For kk = k0 To k1
+        Set bk(kk) = New Collection
+    Next kk
+    For t = 0 To nT - 1
+        ia = 3 * t
+        tmn = tz(ia): tmx = tmn
+        If tz(ia + 1) < tmn Then tmn = tz(ia + 1)
+        If tz(ia + 1) > tmx Then tmx = tz(ia + 1)
+        If tz(ia + 2) < tmn Then tmn = tz(ia + 2)
+        If tz(ia + 2) > tmx Then tmx = tz(ia + 2)
+        If tmx > tmn Then
+            ka = CLng(Fix(Floor((tmn - 0.00002) / iv))): If ka < k0 Then ka = k0
+            kb = CLng(Fix(Ceil(tmx / iv))): If kb > k1 Then kb = k1
+            For kk = ka To kb
+                zz = RoundN(kk * iv, 6)
+                ze = zz + 0.00001      ' avoid exact vertex hits (e.g. flat floors on a contour)
+                If ze >= tmn And ze < tmx Then
+                    nh = 0
+                    For eI = 0 To 2
+                        ia = 3 * t + eI
+                        ib = 3 * t + ((eI + 1) Mod 3)
+                        If (tz(ia) > ze) <> (tz(ib) > ze) Then
+                            u = (ze - tz(ia)) / (tz(ib) - tz(ia))
+                            hx(nh) = tx(ia) + u * (tx(ib) - tx(ia))
+                            hy(nh) = ty(ia) + u * (ty(ib) - ty(ia))
+                            nh = nh + 1
+                        End If
+                    Next eI
+                    If nh = 2 Then
+                        If Hypot(hx(1) - hx(0), hy(1) - hy(0)) > 0.01 Then
+                            bk(kk).Add Array(P3(hx(0), hy(0), zz), P3(hx(1), hy(1), zz))
+                        End If
+                    End If
+                End If
+            Next kk
+        End If
+    Next t
     For kk = k0 To k1
         zz = RoundN(kk * iv, 6)
-        ze = zz + 0.00001      ' avoid exact vertex hits (e.g. flat floors on a contour)
-        Set segs = New Collection
-        For t = 0 To nT - 1
-            nh = 0
-            For eI = 0 To 2
-                ia = 3 * t + eI
-                ib = 3 * t + ((eI + 1) Mod 3)
-                If (tz(ia) > ze) <> (tz(ib) > ze) Then
-                    u = (ze - tz(ia)) / (tz(ib) - tz(ia))
-                    hx(nh) = tx(ia) + u * (tx(ib) - tx(ia))
-                    hy(nh) = ty(ia) + u * (ty(ib) - ty(ia))
-                    nh = nh + 1
-                End If
-            Next eI
-            If nh = 2 Then
-                If Hypot(hx(1) - hx(0), hy(1) - hy(0)) > 0.01 Then
-                    segs.Add Array(P3(hx(0), hy(0), zz), P3(hx(1), hy(1), zz))
-                End If
-            End If
-        Next t
+        Set segs = bk(kk)
         isMajor = (Abs(zz / maj - Round(zz / maj)) < 0.000001)
         Set lines = Chain(segs)
         For li = 1 To lines.Count
@@ -1994,16 +2131,38 @@ Private Function SliceTris(tx() As Double, ty() As Double, tz() As Double, ByVal
     Next kk
 End Function
 
-Private Function ChainKey(q As Variant, ByVal tol As Double) As String
-    ChainKey = CStr(Round(q(0) / tol)) & "|" & CStr(Round(q(1) / tol))
+' Endpoint hash for Chain: keys are (Round(x/tol), Round(y/tol)); entries keep insertion order.
+Private Function CkFind(ByVal kx As Double, ByVal ky As Double, ByVal add As Boolean) As Long
+    Dim h As Double, bI As Long, k As Long
+    h = Abs(kx * 1000003# + ky)
+    h = h - Int(h / mCkM) * mCkM
+    bI = CLng(h): If bI < 0 Or bI >= mCkM Then bI = 0
+    k = mCkBucket(bI)
+    Do While k >= 0
+        If mCkX(k) = kx And mCkY(k) = ky Then
+            CkFind = k
+            Exit Function
+        End If
+        k = mCkNextK(k)
+    Loop
+    If Not add Then
+        CkFind = -1
+        Exit Function
+    End If
+    k = mCkNK
+    mCkX(k) = kx: mCkY(k) = ky: mCkHead(k) = -1: mCkTail(k) = -1
+    mCkNextK(k) = mCkBucket(bI): mCkBucket(bI) = k
+    mCkNK = k + 1
+    CkFind = k
 End Function
 
 ' Join 2-point segments into polylines by matching end points. Returns Collection of point arrays.
 Private Function Chain(segs As Collection, Optional ByVal tol As Double = 0.005) As Collection
-    Dim adj As Object, ns As Long, i As Long, eI As Long, kk As String, used() As Boolean
+    Dim ns As Long, i As Long, eI As Long, used() As Boolean, it As Variant
     Dim sg() As Variant, lines() As Variant, nl As Long, ln() As Variant, nln As Long
-    Dim merged As Boolean, a As Long, b As Long, ra As Long, rb As Long, la As Variant, lb As Variant
-    Dim aa As Variant, bb As Variant, nA As Long, j As Long, outC As Collection, rv As Long
+    Dim merged As Boolean, ra As Long, rb As Long, la As Variant, lb As Variant
+    Dim aa As Variant, bb As Variant, j As Long, outC As Collection, rv As Long
+    Dim k As Long, ne As Long, q As Variant
     Set outC = New Collection
     ns = segs.Count
     If ns = 0 Then
@@ -2012,15 +2171,28 @@ Private Function Chain(segs As Collection, Optional ByVal tol As Double = 0.005)
     End If
     ReDim sg(0 To ns - 1)
     ReDim used(0 To ns - 1)
-    Set adj = CreateObject("Scripting.Dictionary")
-    For i = 0 To ns - 1
-        sg(i) = segs.Item(i + 1)
-        For eI = 0 To 1
-            kk = ChainKey(sg(i)(eI), tol)
-            If Not adj.Exists(kk) Then adj.Add kk, New Collection
-            adj.Item(kk).Add Array(i, eI)
-        Next eI
+    mCkM = 2 * ns + 1
+    ReDim mCkBucket(0 To mCkM - 1)
+    For i = 0 To mCkM - 1
+        mCkBucket(i) = -1
     Next i
+    ReDim mCkX(0 To 2 * ns - 1): ReDim mCkY(0 To 2 * ns - 1): ReDim mCkNextK(0 To 2 * ns - 1)
+    ReDim mCkHead(0 To 2 * ns - 1): ReDim mCkTail(0 To 2 * ns - 1)
+    ReDim mCeSeg(0 To 2 * ns - 1): ReDim mCeEnd(0 To 2 * ns - 1): ReDim mCeNext(0 To 2 * ns - 1)
+    mCkNK = 0: ne = 0
+    i = 0
+    For Each it In segs
+        sg(i) = it
+        For eI = 0 To 1
+            q = it(eI)
+            k = CkFind(Round(q(0) / tol), Round(q(1) / tol), True)
+            mCeSeg(ne) = i: mCeEnd(ne) = eI: mCeNext(ne) = -1
+            If mCkTail(k) < 0 Then mCkHead(k) = ne Else mCeNext(mCkTail(k)) = ne
+            mCkTail(k) = ne
+            ne = ne + 1
+        Next eI
+        i = i + 1
+    Next it
     ReDim lines(0 To ns - 1)
     nl = 0
     For i = 0 To ns - 1
@@ -2028,43 +2200,64 @@ Private Function Chain(segs As Collection, Optional ByVal tol As Double = 0.005)
             used(i) = True
             ReDim ln(0 To 15)
             ln(0) = sg(i)(0): ln(1) = sg(i)(1): nln = 2
-            ChainExtend ln, nln, adj, used, sg, tol
+            ChainExtend ln, nln, used, sg, tol
             ' reverse
             For j = 0 To (nln \ 2) - 1
                 aa = ln(j): ln(j) = ln(nln - 1 - j): ln(nln - 1 - j) = aa
             Next j
-            ChainExtend ln, nln, adj, used, sg, tol
+            ChainExtend ln, nln, used, sg, tol
             ReDim Preserve ln(0 To nln - 1)
             lines(nl) = ln
             nl = nl + 1
         End If
     Next i
-    ' join pieces whose ends nearly touch (T-junctions between mesh patches)
+    ' join pieces whose ends nearly touch (T-junctions between mesh patches).
+    ' Same first-match order as an exhaustive restart scan: pairs (x,y) with x < hot
+    ' already failed against every line except the one just merged (index hot).
+    Dim sx() As Double, sy() As Double, ex() As Double, ey() As Double, hot As Long, x As Long, y As Long, ddx As Double, ddy As Double
+    ReDim sx(0 To nl - 1): ReDim sy(0 To nl - 1): ReDim ex(0 To nl - 1): ReDim ey(0 To nl - 1)
+    For i = 0 To nl - 1
+        ChainEnds lines(i), sx(i), sy(i), ex(i), ey(i)
+    Next i
+    hot = 0
     merged = True
     Do While merged And nl > 1
         merged = False
-        For a = 0 To nl - 1
-            For b = a + 1 To nl - 1
-                la = lines(a): lb = lines(b)
+        For x = 0 To nl - 1
+            For y = x + 1 To nl - 1
+                If x < hot And y <> hot Then GoTo NextY
                 For rv = 0 To 3
-                    ra = rv \ 2: rb = rv Mod 2
-                    If ra = 1 Then aa = ArrRev(la) Else aa = la
-                    If rb = 1 Then bb = ArrRev(lb) Else bb = lb
-                    nA = modGeom.NPts(aa)
-                    If Hypot(aa(nA - 1)(0) - bb(0)(0), aa(nA - 1)(1) - bb(0)(1)) < 0.05 Then
-                        lines(a) = ArrConcat(aa, ArrSlice(bb, 1, modGeom.NPts(bb)))
-                        For j = b To nl - 2
+                    Select Case rv
+                        Case 0: ddx = ex(x) - sx(y): ddy = ey(x) - sy(y)
+                        Case 1: ddx = ex(x) - ex(y): ddy = ey(x) - ey(y)
+                        Case 2: ddx = sx(x) - sx(y): ddy = sy(x) - sy(y)
+                        Case Else: ddx = sx(x) - ex(y): ddy = sy(x) - ey(y)
+                    End Select
+                    ' Hypot >= max(|dx|,|dy|), so this cheap reject never changes the result
+                    If Abs(ddx) < 0.05 Then
+                        If Abs(ddy) < 0.05 Then merged = (Hypot(ddx, ddy) < 0.05)
+                    End If
+                    If merged Then
+                        ra = rv \ 2: rb = rv Mod 2
+                        la = lines(x): lb = lines(y)
+                        If ra = 1 Then aa = ArrRev(la) Else aa = la
+                        If rb = 1 Then bb = ArrRev(lb) Else bb = lb
+                        lines(x) = ArrConcat(aa, ArrSlice(bb, 1, modGeom.NPts(bb)))
+                        ChainEnds lines(x), sx(x), sy(x), ex(x), ey(x)
+                        For j = y To nl - 2
                             lines(j) = lines(j + 1)
+                            sx(j) = sx(j + 1): sy(j) = sy(j + 1): ex(j) = ex(j + 1): ey(j) = ey(j + 1)
                         Next j
                         nl = nl - 1
-                        merged = True
+                        hot = x
                         Exit For
                     End If
                 Next rv
                 If merged Then Exit For
-            Next b
+NextY:
+            Next y
             If merged Then Exit For
-        Next a
+        Next x
     Loop
     For i = 0 To nl - 1
         outC.Add lines(i)
@@ -2072,24 +2265,30 @@ Private Function Chain(segs As Collection, Optional ByVal tol As Double = 0.005)
     Set Chain = outC
 End Function
 
-Private Sub ChainExtend(ByRef ln() As Variant, ByRef nln As Long, adj As Object, ByRef used() As Boolean, _
+Private Sub ChainEnds(ln As Variant, ByRef sx As Double, ByRef sy As Double, ByRef ex As Double, ByRef ey As Double)
+    Dim n As Long
+    n = modGeom.NPts(ln)
+    sx = ln(0)(0): sy = ln(0)(1): ex = ln(n - 1)(0): ey = ln(n - 1)(1)
+End Sub
+
+Private Sub ChainExtend(ByRef ln() As Variant, ByRef nln As Long, ByRef used() As Boolean, _
                         sg() As Variant, ByVal tol As Double)
-    Dim kk As String, lst As Collection, idx As Long, found As Boolean, it As Variant, jj As Long, ee As Long
+    Dim k As Long, e As Long, jj As Long, ee As Long, q As Variant
     Do
-        kk = ChainKey(ln(nln - 1), tol)
-        found = False
-        If adj.Exists(kk) Then
-            Set lst = adj.Item(kk)
-            For idx = 1 To lst.Count
-                it = lst.Item(idx)
-                If Not used(it(0)) Then
-                    jj = it(0): ee = it(1)
-                    found = True
-                    Exit For
+        q = ln(nln - 1)
+        k = CkFind(Round(q(0) / tol), Round(q(1) / tol), False)
+        jj = -1
+        If k >= 0 Then
+            e = mCkHead(k)
+            Do While e >= 0
+                If Not used(mCeSeg(e)) Then
+                    jj = mCeSeg(e): ee = mCeEnd(e)
+                    Exit Do
                 End If
-            Next idx
+                e = mCeNext(e)
+            Loop
         End If
-        If Not found Then Exit Sub
+        If jj < 0 Then Exit Sub
         used(jj) = True
         If nln > UBound(ln) Then ReDim Preserve ln(0 To 2 * (UBound(ln) + 1) - 1)
         ln(nln) = sg(jj)(1 - ee)
@@ -2101,8 +2300,12 @@ End Sub
 ' Returns Array(lines, labels): lines = Collection of Array(z, major, pts),
 ' labels = Collection of Array(x, y, z, angle_deg, text, major).
 Public Function contour_annotation() As Variant
+    If mCtAnnOk Then
+        contour_annotation = mCtAnn
+        Exit Function
+    End If
     Dim cts As Collection, mode As String, hT As Double, spacing As Double, iv As Double, dec As Long
-    Dim lines As Collection, labels As Collection, ci As Long, it As Variant, zz As Double, major As Boolean
+    Dim lines As Collection, labels As Collection, itv As Variant, it As Variant, zz As Double, major As Boolean
     Dim pl As Variant, np As Long, want As Boolean, cum() As Double, i As Long, Ltot As Double, txt As String
     Dim gap As Double, st() As Double, nst As Long, n As Long, k As Long, cutA() As Double, cutB() As Double
     Dim s As Double, a As Double, b As Double, pa_ As Variant, pb_ As Variant, ang As Double, c As Variant
@@ -2121,8 +2324,8 @@ Public Function contour_annotation() As Variant
     End If
     Set lines = New Collection
     Set labels = New Collection
-    For ci = 1 To cts.Count
-        it = cts.Item(ci)
+    For Each itv In cts
+        it = itv
         zz = it(0): major = it(1): pl = it(2)
         want = StartsWith(mode, "All")
         If Not want Then
@@ -2177,8 +2380,10 @@ Public Function contour_annotation() As Variant
             piece = SubS(pl, cum, s0, Ltot)
             If modGeom.NPts(piece) >= 2 Then lines.Add Array(zz, major, piece)
         End If
-    Next ci
-    contour_annotation = Array(lines, labels)
+    Next itv
+    mCtAnn = Array(lines, labels)
+    mCtAnnOk = True
+    contour_annotation = mCtAnn
 End Function
 
 ' Python _at

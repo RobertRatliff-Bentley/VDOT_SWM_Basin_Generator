@@ -21,7 +21,7 @@ Two equivalent editions are included. They share the same UI, the same calculati
 - A live compliance panel (PASS / WARN / FAIL), cross section, dimensions, stage-storage, and a calculation table that can be placed in the DGN.
 - Proposed and existing contours with labels.
 - Item types on the water surfaces, contours and cutoff trench (elevation and related calculation).
-- Export to an HTML report.
+- Export a PDF design report with the plan, section and calculation-table images plus every calculation, check and the stage-storage table.
 - Light and dark modes.
 
 ## VDOT Chapter 11 criteria checked

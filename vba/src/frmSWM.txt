@@ -1246,7 +1246,8 @@ End Sub
 ' ==========================================================================
 Private Sub BuildFooter()
     Set lblStatus = NewLabel(Me, "", MARGIN_X, 0, 300, FOOT_H, "", 10, False, 1, False, "status")
-    Set btnRep = NewButton(Me, "Export Report" & ChrW(&H2026), 0, 0, 104, FOOT_H, "btn:rep", "btn")
+    Set btnRep = NewButton(Me, "Export PDF Report" & ChrW(&H2026), 0, 0, 128, FOOT_H, "btn:rep", "btn")
+    btnRep.ControlTipText = "PDF with the plan, section and calculation table images plus all calculations, checks and stage-storage"
     Set btnTbl = NewButton(Me, ChrW(&H25A6) & "  Place Calc Table", 0, 0, 128, FOOT_H, "btn:tbl", "btn")
     Fnt btnTbl, 10, True, "Segoe UI Symbol"
     btnTbl.ControlTipText = "Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)"
@@ -2902,7 +2903,7 @@ Private Function SaveFileDlg(ByVal title As String, ByVal defName As String, ByV
     ofn.lpstrFile = StrPtr(buf)
     ofn.nMaxFile = 1024
     ttl = title
-    dext = "html"
+    dext = Mid$(defName, InStrRev(defName, ".") + 1)
     ofn.lpstrTitle = StrPtr(ttl)
     ofn.lpstrDefExt = StrPtr(dext)
     ofn.Flags = &H2 Or &H4 Or &H8 Or &H800
@@ -2930,69 +2931,29 @@ Private Sub WriteUtf8(ByVal path As String, ByVal txt As String)
 End Sub
 
 Private Sub ExportReport()
-    Dim dsn As clsBasinDesign, fn As String, h As String, c As Variant, rw As Variant, ks() As String
-    Dim k As Variant, n As Long, i As Long, j As Long, tmp As String, emsg As String, ss As Object
+    Dim dsn As clsBasinDesign, fn As String, outF As String, okPdf As Boolean, emsg As String
     Set dsn = mDesign
     If dsn Is Nothing Then Exit Sub
-    fn = SaveFileDlg("Save design report", "SWM_Basin_Report.html", "HTML (*.html)|*.html")
+    fn = SaveFileDlg("Save PDF design report", "SWM_Basin_Report.pdf", "PDF (*.pdf)|*.pdf")
     If Len(fn) = 0 Then Exit Sub
-    h = "<html><head><meta charset='utf-8'><title>" & APP_TITLE & "</title>" & _
-        "<style>body{font-family:Segoe UI,Arial;margin:24px;color:#1F2328}table{border-collapse:collapse;margin-bottom:18px}" & _
-        "td,th{border:1px solid #D0D7DE;padding:4px 8px;text-align:left}th{background:#F6F8FA}" & _
-        ".PASS{color:#1A7F37;font-weight:700}.WARN{color:#9A6700;font-weight:700}.FAIL{color:#CF222E;font-weight:700}.INFO{color:#0969DA;font-weight:700}</style></head><body>"
-    h = h & "<h1>" & APP_TITLE & "</h1><p>" & REF_MANUAL & " &middot; generated " & Format$(Now, "yyyy-mm-dd hh:nn") & _
-        "<br>Created by " & APP_AUTHOR & " &middot; build " & BUILD_DATE & "</p>"
-    h = h & "<h2>Compliance</h2><table><tr><th>Status</th><th>Criterion</th><th>Result</th><th>Reference</th></tr>"
-    For Each c In dsn.Checks
-        h = h & "<tr><td class='" & CStr(c(0)) & "'>" & CStr(c(0)) & "</td><td>" & CStr(c(1)) & "</td><td>" & CStr(c(2)) & _
-            "</td><td>" & CStr(c(3)) & "</td></tr>"
-    Next c
-    h = h & "</table><h2>Summary</h2><table>"
-    For Each rw In dsn.summary_rows()
-        h = h & "<tr><th>" & CStr(rw(0)) & "</th><td>" & CStr(rw(1)) & "</td></tr>"
-    Next rw
-    h = h & "</table><h2>Inputs</h2><table>"
-    n = dsn.P.Count
-    If n > 0 Then
-        ReDim ks(0 To n - 1)
-        i = 0
-        For Each k In dsn.P.Keys
-            ks(i) = CStr(k)
-            i = i + 1
-        Next k
-        For i = 1 To n - 1
-            tmp = ks(i)
-            j = i - 1
-            Do While j >= 0
-                If StrComp(ks(j), tmp, vbBinaryCompare) <= 0 Then Exit Do
-                ks(j + 1) = ks(j)
-                j = j - 1
-            Loop
-            ks(j + 1) = tmp
-        Next i
-        For i = 0 To n - 1
-            h = h & "<tr><th>" & ks(i) & "</th><td>" & PyStr(dsn.P.Item(ks(i))) & "</td></tr>"
-        Next i
-    End If
-    h = h & "</table><h2>Stage-storage</h2><table><tr><th>Elev. (ft)</th><th>Area (sf)</th><th>Storage (cf)</th></tr>"
-    If dsn.R.Exists("stage_storage") Then
-        Set ss = dsn.R.Item("stage_storage")
-        For Each rw In ss
-            h = h & "<tr><td>" & F(CDbl(rw(0)), 2) & "</td><td>" & F(CDbl(rw(1)), 0) & "</td><td>" & F(CDbl(rw(2)), 0) & "</td></tr>"
-        Next rw
-    End If
-    h = h & "</table><p><i>Concept-level design aid. Final design requires routing, geotechnical analyses and agency review.</i></p></body></html>"
+    If LCase$(VBA.Right$(fn, 4)) <> ".pdf" Then fn = fn & ".pdf"
+    SetStatus "Building PDF report" & ChrW(&H2026), mStatusHex
+    DoEvents
     On Error GoTo XErr
-    WriteUtf8 fn, h
+    outF = modReport.WritePdfReport(dsn, fn, okPdf)
     On Error GoTo 0
-    SetStatus "Report saved: " & fn, mStatusHex
+    If okPdf Then
+        SetStatus "PDF report saved: " & outF, mStatusHex
+    Else
+        SetStatus "No PDF printer (Edge / Chrome) found - HTML report saved: " & outF, mStatusHex
+    End If
     On Error Resume Next
-    ShellExecuteW 0, StrPtr("open"), StrPtr(fn), 0, 0, 1
+    ShellExecuteW 0, StrPtr("open"), StrPtr(outF), 0, 0, 1
     Err.Clear
     Exit Sub
 XErr:
     emsg = Err.Description
     Resume XFail
 XFail:
-    SetStatus "Report could not be saved: " & emsg, "#F85149"
+    SetStatus "PDF report failed: " & emsg, "#F85149"
 End Sub

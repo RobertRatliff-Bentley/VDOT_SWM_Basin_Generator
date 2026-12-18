@@ -2315,6 +2315,353 @@ class BasinDesign(object):
 
 
 # ==========================================================================
+#  PDF design report: detailed calculations (formula + substituted values),
+#  dimensions and HTML layout. Formulas are HTML (entities / sub / sup) so the
+#  VBA edition can produce byte-identical text.
+# ==========================================================================
+def _f(x, nd=2):
+    return "%.*f" % (nd, x)
+
+
+def calc_details(d):
+    """Returns [(section title, reference, [(item, formula, value)])]."""
+    p, r = d.p, d.r
+    z100 = p["z_100"]
+    S = []
+
+    # 1 -------- freeboard / top of embankment
+    fb = r["fb_req"]
+    rows = [("100-yr WSEL", "Z<sub>100</sub> (routed, input)", _f(z100)),
+            ("Required freeboard", ("FB = %s ft min. (auxiliary spillway provided)" % _f(p["fb_es"], 1)) if p["es"]
+             else ("FB = %s ft min. (no auxiliary spillway)" % _f(p["fb_noes"], 1)), "%s ft" % _f(fb, 1))]
+    if p["z_top_override"] > 0:
+        rows.append(("Top of embankment", "Z<sub>top</sub> = user override", _f(d.z_top)))
+    else:
+        rows.append(("Top of embankment", "Z<sub>top</sub> = ceil[(Z<sub>100</sub> + FB) &times; 10] / 10 = ceil[(%s + %s) &times; 10] / 10"
+                     % (_f(z100), _f(fb, 1)), _f(d.z_top)))
+    rows.append(("Freeboard provided", "Z<sub>top</sub> &minus; Z<sub>100</sub> = %s &minus; %s" % (_f(d.z_top), _f(z100)),
+                 "%s ft" % _f(d.z_top - z100)))
+    rows.append(("Basin depth", "Z<sub>top</sub> &minus; Z<sub>floor</sub> = %s &minus; %s" % (_f(d.z_top), _f(d.z_out)),
+                 "%s ft" % _f(d.z_top - d.z_out)))
+    rows.append(("Embankment height", "Z<sub>top</sub> &minus; lowest fill toe / outlet ground", "%s ft" % _f(r.get("dam_H", 0.0), 1)))
+    S.append(("1. Freeboard and top of embankment", REF_MANUAL + " Sec. 11.6.6", rows))
+
+    # 2 -------- principal spillway capacity at Q100
+    h_w = max(0.0, z100 - p["z_riser"])
+    li, wi = d.riser_li, d.riser_wi
+    if d.circ:
+        P, A_top = math.pi * li, math.pi * li * li / 4.0
+        fP = "P = &pi; D<sub>r</sub> = &pi; &times; %s" % _f(li)
+        fA = "A = &pi; D<sub>r</sub><sup>2</sup> / 4 = &pi; &times; %s<sup>2</sup> / 4" % _f(li)
+    else:
+        P, A_top = 2.0 * (li + wi), li * wi
+        fP = "P = 2(L + W) = 2(%s + %s)" % (_f(li), _f(wi))
+        fA = "A = L &times; W = %s &times; %s" % (_f(li), _f(wi))
+    D = p["barrel_d_in"] / 12.0
+    Ab = math.pi * D * D / 4.0
+    n = 0.013
+    Kp = 5087.0 * n * n / (p["barrel_d_in"] ** (4.0 / 3.0))
+    Hb = max(0.0, z100 - (d.inv_out + D / 2.0))
+    Lb = r["barrel_L"]
+    ctl = min((r["Qp_weir"], "riser weir"), (r["Qp_orif"], "riser orifice"), (r["Qp_barrel"], "barrel (full flow)"))[1]
+    rows = [("Riser crest", "Z<sub>riser</sub> (input)", _f(p["z_riser"])),
+            ("Head on riser crest", "h = Z<sub>100</sub> &minus; Z<sub>riser</sub> = %s &minus; %s" % (_f(z100), _f(p["z_riser"])), "%s ft" % _f(h_w)),
+            ("Riser weir length", fP, "%s ft" % _f(P)),
+            ("Riser top area", fA, "%s sf" % _f(A_top)),
+            ("Weir flow", "Q<sub>w</sub> = C P h<sup>1.5</sup> = 3.0 &times; %s &times; %s<sup>1.5</sup>" % (_f(P), _f(h_w)), "%s cfs" % _f(r["Qp_weir"], 1)),
+            ("Orifice flow", "Q<sub>o</sub> = C A &radic;(2gh) = 0.6 &times; %s &times; &radic;(2 &times; 32.2 &times; %s)" % (_f(A_top), _f(h_w)),
+             "%s cfs" % _f(r["Qp_orif"], 1)),
+            ("Barrel area", "A<sub>b</sub> = &pi; D<sup>2</sup> / 4 = &pi; &times; %s<sup>2</sup> / 4  (%d in. RCP)" % (_f(D, 3), p["barrel_d_in"]),
+             "%s sf" % _f(Ab)),
+            ("Barrel friction coefficient", "K<sub>p</sub> = 5087 n<sup>2</sup> / d<sup>4/3</sup> = 5087 &times; 0.013<sup>2</sup> / %d<sup>4/3</sup>" % p["barrel_d_in"],
+             _f(Kp, 4)),
+            ("Barrel head", "H = Z<sub>100</sub> &minus; (inv<sub>out</sub> + D/2) = %s &minus; (%s + %s)" % (_f(z100), _f(d.inv_out), _f(D / 2.0, 3)),
+             "%s ft" % _f(Hb)),
+            ("Barrel (pipe) flow", "Q<sub>b</sub> = A<sub>b</sub> &radic;[2gH / (1 + K<sub>e</sub> + K<sub>b</sub> + K<sub>p</sub>L)], K<sub>e</sub> = 0.5, K<sub>b</sub> = 1.0, L = %s ft"
+             % _f(Lb, 1), "%s cfs" % _f(r["Qp_barrel"], 1)),
+            ("Principal spillway capacity", "Q<sub>p</sub> = min(Q<sub>w</sub>, Q<sub>o</sub>, Q<sub>b</sub>) &rarr; %s controls" % ctl,
+             "%s cfs" % _f(r["Qp"], 1))]
+    S.append(("2. Principal spillway (riser and barrel) at the 100-yr WSEL", REF_MANUAL + " Sec. 11.6.7", rows))
+
+    # 3 -------- auxiliary (emergency) spillway
+    q100 = p["q100"]
+    if d.z_sp is not None:
+        h = r["es_h"]
+        q_req = q100 if p["es_full_q100"] else max(0.0, q100 - r["Qp"])
+        rows = [("Crest elevation", "Z<sub>sp</sub> = user override" if p["z_es_override"] > 0 else
+                 "Z<sub>sp</sub> = Z<sub>design</sub> + 1.0 = %s + 1.0" % _f(p["z_des"]), _f(d.z_sp)),
+                ("Head at Q100", "h = Z<sub>100</sub> &minus; Z<sub>sp</sub> = %s &minus; %s" % (_f(z100), _f(d.z_sp)), "%s ft" % _f(h)),
+                ("Design flow", "Q = Q<sub>100</sub> (full 100-yr flow)" if p["es_full_q100"] else
+                 "Q = Q<sub>100</sub> &minus; Q<sub>p</sub> = %s &minus; %s" % (_f(q100, 1), _f(r["Qp"], 1)), "%s cfs" % _f(q_req, 1)),
+                ("Required crest length", ("L = Q / (C h<sup>1.5</sup>) = %s / (2.6 &times; %s<sup>1.5</sup>)" % (_f(q_req, 1), _f(h)))
+                 if math.isfinite(r["es_L_req"]) else "h &le; 0.05 ft &rarr; spillway cannot pass flow",
+                 ("%s ft" % _f(r["es_L_req"], 1)) if math.isfinite(r["es_L_req"]) else "n/a"),
+                ("Bottom width provided", "B = user override" if p["es_w_override"] > 0 else
+                 "B = max(%s ft min., ceil(L))" % _f(p["es_min_w"], 1), "%s ft" % _f(r["es_B"], 1)),
+                ("Auxiliary spillway capacity", "Q<sub>es</sub> = 2.6 B h<sup>1.5</sup> = 2.6 &times; %s &times; %s<sup>1.5</sup>" % (_f(r["es_B"], 1), _f(h)),
+                 "%s cfs" % _f(r["Qes"], 1)),
+                ("Combined capacity", "Q<sub>p</sub> + Q<sub>es</sub> = %s + %s vs Q<sub>100</sub> = %s" % (_f(r["Qp"], 1), _f(r["Qes"], 1), _f(q100, 1)),
+                 "%s cfs" % _f(r["Qp"] + r["Qes"], 1))]
+    else:
+        rows = [("Auxiliary spillway", "None provided &rarr; principal spillway must pass Q<sub>100</sub>", "-"),
+                ("Principal vs Q100", "Q<sub>p</sub> = %s vs Q<sub>100</sub> = %s" % (_f(r["Qp"], 1), _f(q100, 1)), "%s cfs" % _f(r["Qp"], 1))]
+    S.append(("3. Auxiliary spillway (broad-crested weir, C = 2.6)", REF_MANUAL + " Sec. 11.6.7", rows))
+
+    # 4 -------- storage
+    rows = [("Method", "V(z) = &Sigma; &frac12;[A(z<sub>i</sub>) + A(z<sub>i+1</sub>)] &Delta;z, &Delta;z &le; 0.05 ft, from floor El. %s" % _f(d.z_out), "-")]
+    if d.wet:
+        rows.append(("Permanent pool", "V(Z<sub>pool</sub> = %s)" % _f(p["z_pool"]), "%s cf" % _f(r["V_pool"], 0)))
+    less = " &minus; V<sub>pool</sub>" if d.wet else ""
+    for nm, k, zk in (("Water quality volume", "V_wq", "z_wq"), ("Design-storm volume", "V_des", "z_des"), ("100-yr volume", "V_100", "z_100")):
+        rows.append((nm, "V(%s)%s" % (_f(p[zk]), less), "%s cf (%s ac-ft)" % (_f(r[k], 0), _f(r[k] / 43560.0, 3))))
+    S.append(("4. Stage-storage volumes", REF_MANUAL + " Sec. 11.4", rows))
+
+    # 5 -------- WQ drawdown
+    do = p["wq_orifice_in"] / 12.0
+    Ao = math.pi * do * do / 4.0
+    zc = r["orifice_inv"] + do / 2.0
+    rows = [("WQ orifice", "d = %s in.; A<sub>o</sub> = &pi; d<sup>2</sup> / 4" % _f(p["wq_orifice_in"], 1), "%s sf" % _f(Ao, 4)),
+            ("Orifice centroid", "z<sub>c</sub> = invert + d/2 = %s + %s" % (_f(r["orifice_inv"]), _f(do / 2.0, 3)), _f(zc)),
+            ("Orifice discharge", "Q(z) = 0.6 A<sub>o</sub> &radic;[2g(z &minus; z<sub>c</sub>)]", "-"),
+            ("WQ drawdown time", "t = &Sigma; A(z) &Delta;z / Q(z) from Z<sub>WQ</sub> = %s to z<sub>c</sub>, &Delta;z = 0.02 ft" % _f(p["z_wq"]),
+             "%s hr" % _f(r["drawdown_hr"], 1))]
+    S.append(("5. Water quality drawdown", REF_MANUAL + " Sec. 11.6.8", rows))
+
+    # 6 -------- seepage control
+    y = max(0.0, z100 - p["inv_in"])
+    s = p["barrel_s"] / 100.0
+    rows = [("Depth of water at riser", "y = Z<sub>100</sub> &minus; inv<sub>in</sub> = %s &minus; %s" % (_f(z100), _f(p["inv_in"])), "%s ft" % _f(y)),
+            ("Seepage length", "L<sub>s</sub> = y(z + 4)[1 + S / (0.25 &minus; S)] = %s(%s + 4)[1 + %s / (0.25 &minus; %s)]"
+             % (_f(y), _f(p["m_in"], 1), _f(s, 4), _f(s, 4)), "%s ft" % _f(r["Ls"], 1)),
+            ("Collars required", "n = ceil[0.15 L<sub>s</sub> / (2 p)], p = %s ft projection" % _f(p["collar_p"], 1), "%d" % r["n_collars_req"]),
+            ("Collars provided", "user count" if p["n_collars"] > 0 else "= required", "%d" % r["n_collars"])]
+    S.append(("6. Anti-seep collars (15% seepage-length increase)", "VESCH Std. 3.14 / " + REF_MANUAL, rows))
+
+    # 7 -------- forebay
+    if r.get("fb_on"):
+        rows = [("Target volume", "V<sub>fb</sub> = 0.10 V<sub>design</sub> = 0.10 &times; %s" % _f(max(r["V_des"], 0.0), 0), "%s cf" % _f(r["fb_target"], 0)),
+                ("Forebay length", "L<sub>f</sub> = V / (w<sub>in</sub> h) limited to 10 ft &le; L<sub>f</sub> &le; L/3, h = %s ft" % _f(p["fb_berm_h"], 1),
+                 "%s ft" % _f(r["fb_L"], 1)),
+                ("Forebay volume", "V = L<sub>f</sub> &times; avg. width &times; h", "%s cf" % _f(r["fb_V"], 0))]
+        S.append(("%d. Sediment forebay" % (len(S) + 1), REF_MANUAL + " Sec. 11.6.5", rows))
+
+    # 8 -------- riser flotation
+    lo, wo = r["riser_outer"]
+    bl, bw = lo + 2 * p["base_proj"], wo + 2 * p["base_proj"]
+    h_wall = p["z_riser"] - p["inv_in"]
+    fa = math.pi / 4.0 if d.circ else 1.0
+    v_walls = fa * (lo * wo - li * wi) * h_wall
+    v_base = bl * bw * p["base_t"]
+    h_sub = max(0.0, min(z100, p["z_riser"]) - p["inv_in"])
+    wgt = 150.0 * (v_walls + v_base)
+    upl = 62.4 * (fa * lo * wo * h_sub + v_base)
+    rows = [("Concrete volume", "walls %s cf (h = %s ft) + base %s &times; %s &times; %s ft" % (_f(v_walls, 1), _f(h_wall), _f(bl), _f(bw), _f(p["base_t"])),
+             "%s cf" % _f(v_walls + v_base, 1)),
+            ("Riser weight", "W = 150 pcf &times; V<sub>conc</sub>", "%s lb" % _f(wgt, 0)),
+            ("Buoyant uplift", "U = 62.4 pcf &times; (A<sub>outer</sub> h<sub>sub</sub> + V<sub>base</sub>), h<sub>sub</sub> = %s ft" % _f(h_sub), "%s lb" % _f(upl, 0)),
+            ("Factor of safety", "FS = W / U (1.25 min. recommended)", _f(r["buoy_fs"]))]
+    S.append(("%d. Riser flotation" % (len(S) + 1), REF_MANUAL + " Sec. 11.6.7", rows))
+
+    # 9 -------- outlet protection / barrel
+    rows = [("Barrel length", "L = &radic;[L<sub>h</sub><sup>2</sup> + (inv<sub>in</sub> &minus; inv<sub>out</sub>)<sup>2</sup>]", "%s ft" % _f(Lb, 1)),
+            ("Outlet invert", "inv<sub>out</sub> = inv<sub>in</sub> &minus; S L<sub>h</sub> = %s &minus; %s%%" % (_f(p["inv_in"]), _f(p["barrel_s"])), _f(d.inv_out)),
+            ("Pipe wall", "ASTM C76 Wall B: t = D(ft) + 1 in.", "%s in." % _f(d.tw * 12.0, 2))]
+    if p["apron"]:
+        Q = max(r["Qp"], 1.0)
+        La = max(1.8 * Q / D ** 1.5 + 7.0 * D, 10.0)
+        rows.append(("Riprap apron length", "L<sub>a</sub> = max[1.8 Q / D<sup>1.5</sup> + 7 D, 10] = 1.8 &times; %s / %s<sup>1.5</sup> + 7 &times; %s"
+                     % (_f(Q, 1), _f(D, 3), _f(D, 3)), "%s ft" % _f(La, 1)))
+        rows.append(("Apron width", "W<sub>1</sub> = 3D at pipe, W<sub>2</sub> = 3D + L<sub>a</sub> at end", "%s / %s ft" % (_f(3 * D, 1), _f(3 * D + La, 1))))
+    S.append(("%d. Barrel and outlet protection" % (len(S) + 1), "VESCH Std. 3.18 (min. tailwater)", rows))
+
+    # 10 ------- earthwork
+    rows = [("Excavation (cut)", "&int; max(EG &minus; FG, 0) dA over the graded surface / 27", "%s CY" % _f(r["cut_cy"], 0)),
+            ("Embankment (fill)", "&int; max(FG &minus; EG, 0) dA over the graded surface / 27", "%s CY" % _f(r["fill_cy"], 0)),
+            ("Net", "cut &minus; fill", "%s CY" % _f(r["cut_cy"] - r["fill_cy"], 0))]
+    S.append(("%d. Earthwork" % (len(S) + 1), "Concept quantities", rows))
+    return S
+
+
+DIM_RINGS = (("Bottom (floor)", "R0"), ("Top of emb. (inside)", "R_top_in"),
+             ("Crest (outside)", "crest_out"), ("Overall (outside toe)", "toe"))
+
+
+def report_dim_rows(d):
+    """Dimensions tab rows as text: [(label, length, width)]."""
+    def bb(pts):
+        xs = [q[0] for q in pts]
+        ys = [q[1] for q in pts]
+        return min(xs), min(ys), max(xs), max(ys)
+    rows = []
+    for name, attr in DIM_RINGS:
+        x0, y0, x1, y1 = bb(getattr(d, attr))
+        rows.append((name, "%.1f" % (x1 - x0), "%.1f" % (y1 - y0)))
+    rows.append(("Top width (crest berm)", "", "%.1f" % d.p["top_w"]))
+    if d.has_bench:
+        rows.append(("Bench width", "", "%.1f" % d.p["bench_w"]))
+        rows.append(("Bench elevation", "", "%.2f" % d.z_bench))
+    rf = float(d.r.get("corner_r", 0.0) or 0.0)
+    if rf > 0.05 or d.p["corner_r"] > 0:
+        rows.append(("Corner R - floor", "R %.1f" % rf, ""))
+        rows.append(("Corner R - top of emb.", "R %.1f" % (rf + d.p["m_in"] * (d.z_top - d.z_out)), ""))
+    rows.append(("Depth (floor to top)", "", "%.2f" % (d.z_top - d.z_out)))
+    return rows
+
+
+def _esc(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+REPORT_CSS = (
+    "@page{size:letter landscape;margin:0.45in}"
+    "*{box-sizing:border-box}body{font-family:'Segoe UI',Arial,sans-serif;font-size:9pt;color:#1F2328;margin:0}"
+    ".hdr{display:flex;align-items:center;border-bottom:3px solid #E87722;padding-bottom:6px;margin-bottom:8px}"
+    ".hdr img{height:44px;margin-right:14px}.hdr .t{flex:1}.hdr h1{margin:0;font-size:17pt;color:#003865}"
+    ".hdr .s{color:#57606A;font-size:8.5pt}.hdr .r{text-align:right;color:#57606A;font-size:8pt}"
+    "h2{font-size:11.5pt;color:#003865;border-bottom:1.5px solid #C9D4E0;padding-bottom:2px;margin:10px 0 6px}"
+    "h3{font-size:9.5pt;color:#003865;margin:8px 0 3px}h3 span{color:#7D8792;font-weight:400;font-size:8pt;margin-left:8px}"
+    ".tiles{display:flex;gap:6px;margin:4px 0 8px}.tile{flex:1;background:#F4F7FB;border:1px solid #C9D4E0;border-top:3px solid #003865;padding:4px 8px}"
+    ".tile .k{font-size:7pt;color:#57606A;text-transform:uppercase;font-weight:600}.tile .v{font-size:13pt;font-weight:700;color:#003865}"
+    ".cnt{display:inline-block;padding:1px 7px;border-radius:9px;font-weight:700;font-size:8pt;margin-left:4px;color:#fff}"
+    "table{border-collapse:collapse;width:100%;margin-bottom:6px;page-break-inside:auto}tr{page-break-inside:avoid}"
+    "th,td{border:1px solid #D0D7DE;padding:2px 6px;text-align:left;vertical-align:top}"
+    "th{background:#003865;color:#fff;font-weight:600}tr:nth-child(even) td{background:#F8FAFC}"
+    "td.n{text-align:right;white-space:nowrap}td.v{white-space:nowrap;font-weight:600;text-align:right}"
+    ".PASS{color:#1A7F37;font-weight:700}.WARN{color:#B57600;font-weight:700}.FAIL{color:#CF222E;font-weight:700}.INFO{color:#0969DA;font-weight:700}"
+    "tr.mk td{background:#FFF4E8!important;font-weight:600}"
+    ".fig{text-align:center;page-break-inside:avoid}.fig img{max-width:100%;max-height:6.2in;border:1px solid #C9D4E0}"
+    ".cap{font-size:8pt;color:#57606A;margin-top:2px}.pb{page-break-before:always}"
+    ".cols{display:flex;gap:12px}.cols>div{flex:1;min-width:0}"
+    ".foot{margin-top:10px;font-size:7.5pt;color:#7D8792;border-top:1px solid #C9D4E0;padding-top:4px}")
+
+
+def report_html(d, img_plan, img_sect, img_tbl, gen_time):
+    """Complete report page. img_* are image URLs (relative file names)."""
+    p, r = d.p, d.r
+    E = _esc
+    cnt = [(s, sum(1 for c in d.checks if c[0] == s)) for s in (PASS, WARN, FAIL, INFO)]
+    ccol = {PASS: "#1A7F37", WARN: "#B57600", FAIL: "#CF222E", INFO: "#0969DA"}
+    h = ["<!DOCTYPE html><html><head><meta charset='utf-8'><title>%s</title><style>%s</style></head><body>" % (E(APP_TITLE), REPORT_CSS)]
+    hdr = ("<div class='hdr'><img src='data:image/png;base64,%s'><div class='t'><h1>VDOT Permanent SWM Basin &mdash; Design Report</h1>"
+           "<div class='s'>%s &middot; %s</div></div><div class='r'>Generated %s<br>Created by %s &middot; build %s</div></div>"
+           % ("".join(VDOT_LOGO_PNG_B64), E(p["basin_type"]), E(REF_MANUAL), gen_time, E(APP_AUTHOR), BUILD_DATE))
+    h.append(hdr)
+    tiles = (("Top of embankment", "El. %.2f" % d.z_top), ("100-yr WSEL", "El. %.2f" % p["z_100"]),
+             ("Freeboard", "%.2f ft" % (d.z_top - p["z_100"])), ("100-yr storage", "%.2f ac-ft" % (r["V_100"] / 43560.0)),
+             ("WQ drawdown", "%.1f hr" % r["drawdown_hr"]), ("Cut / fill", "%.0f / %.0f CY" % (r["cut_cy"], r["fill_cy"])))
+    h.append("<div class='tiles'>" + "".join("<div class='tile'><div class='k'>%s</div><div class='v'>%s</div></div>" % (k, v) for k, v in tiles) + "</div>")
+    h.append("<h2>Compliance status " + "".join("<span class='cnt' style='background:%s'>%d %s</span>" % (ccol[s], n, s) for s, n in cnt) + "</h2>")
+
+    # page 1: plan with dimensions + dimensions / summary
+    h.append("<div class='fig'><img src='%s' style='max-height:5.2in'><div class='cap'>Figure 1 &ndash; Plan view with overall, top-of-embankment and bottom dimensions "
+             "(local basin axes, flow left to right)</div></div>" % img_plan)
+    h.append("<div class='pb'></div><div class='fig'><img src='%s'><div class='cap'>Figure 2 &ndash; Section along the basin axis through the "
+             "riser and barrel (vertical exaggeration)</div></div>" % img_sect)
+    h.append("<div class='cols'><div><h2>Dimensions</h2><table><tr><th>Dimension</th><th>Length (ft)</th><th>Width (ft)</th></tr>")
+    for a, b, c in report_dim_rows(d):
+        h.append("<tr><td>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>" % (E(a), b, c))
+    h.append("</table></div><div><h2>Design summary</h2><table><tr><th>Parameter</th><th>Value</th></tr>")
+    for a, b in d.summary_rows():
+        h.append("<tr><td>%s</td><td>%s</td></tr>" % (E(a), E(b)))
+    h.append("</table></div></div>")
+
+    # detailed calculations
+    h.append("<div class='pb'></div><h2>Detailed calculations</h2>")
+    for title, ref, rows in calc_details(d):
+        h.append("<h3>%s<span>%s</span></h3><table><tr><th style='width:22%%'>Item</th><th>Calculation</th><th style='width:15%%'>Result</th></tr>"
+                 % (title, E(ref)))
+        for a, fml, v in rows:
+            h.append("<tr><td>%s</td><td>%s</td><td class='v'>%s</td></tr>" % (E(a), fml, v))
+        h.append("</table>")
+
+    # compliance
+    h.append("<div class='pb'></div><h2>VDOT compliance checks</h2><table><tr><th style='width:7%'>Status</th><th style='width:22%'>Criterion</th>"
+             "<th>Result</th><th style='width:16%'>Reference</th></tr>")
+    for s, t, de, rf in d.checks:
+        h.append("<tr><td class='%s'>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (s, s, E(t), E(de), E(rf)))
+    h.append("</table>")
+
+    # stage-storage
+    marks = {round(p["z_wq"], 3): "WQ", round(p["z_des"], 3): "Design", round(p["z_100"], 3): "Q100", round(d.z_top, 3): "Top"}
+    if d.z_sp is not None:
+        marks.setdefault(round(d.z_sp, 3), "Aux. spillway")
+    h.append("<h2>Stage &ndash; storage</h2><table><tr><th>Elevation (ft)</th><th>Level</th><th>Area (sf)</th><th>Storage (cf)</th><th>Storage (ac-ft)</th></tr>")
+    for z, a, v in r["stage_storage"]:
+        mk = marks.get(round(z, 3), "")
+        h.append("<tr%s><td class='n'>%.2f</td><td>%s</td><td class='n'>%.0f</td><td class='n'>%.0f</td><td class='n'>%.3f</td></tr>"
+                 % (" class='mk'" if mk else "", z, mk, a, v, v / 43560.0))
+    h.append("</table>")
+
+    # calc table figure
+    h.append("<div class='pb'></div><div class='fig'><img src='%s' style='max-height:7.0in'><div class='cap'>Figure 3 &ndash; Calculation table "
+             "as placed in the drawing</div></div>" % img_tbl)
+
+    # inputs
+    h.append("<div class='pb'></div><h2>Design inputs</h2><table><tr><th>Key</th><th>Value</th><th>Key</th><th>Value</th></tr>")
+    ks = sorted(p)
+    half = (len(ks) + 1) // 2
+    for i in range(half):
+        a = ks[i]
+        b = ks[i + half] if i + half < len(ks) else None
+        h.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" %
+                 (E(a), E(p[a]), E(b) if b else "", E(p[b]) if b else ""))
+    h.append("</table><div class='foot'>Concept-level design aid. Final design requires reservoir routing, seepage / slope-stability analysis, "
+             "structural design and approval by VDOT / DEQ. %s &middot; %s</div></body></html>" % (E(APP_TITLE), E(REF_MANUAL)))
+    return "".join(h)
+
+
+def find_pdf_browser():
+    import os
+    for base in (os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), os.environ.get("ProgramFiles", r"C:\Program Files"),
+                 os.environ.get("LOCALAPPDATA", "")):
+        for rel in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
+            fp = os.path.join(base, rel) if base else ""
+            if fp and os.path.isfile(fp):
+                return fp
+    return None
+
+
+def html_to_pdf(html_path, pdf_path):
+    """Print an HTML file to PDF with headless Edge / Chrome. Returns True on success."""
+    import os
+    import subprocess
+    exe = find_pdf_browser()
+    if not exe:
+        return False
+    if os.path.isfile(pdf_path):
+        os.remove(pdf_path)
+    prof = os.path.join(os.path.dirname(html_path), "edge_profile")
+    url = "file:///" + os.path.abspath(html_path).replace("\\", "/")
+    cmd = [exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+           "--disable-extensions", "--disable-sync", "--user-data-dir=" + prof,
+           "--no-pdf-header-footer", "--print-to-pdf-no-header", "--print-to-pdf=" + pdf_path, url]
+    import time
+    try:
+        pr = subprocess.Popen(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        return False
+    # Edge occasionally lingers after writing the PDF - finish as soon as the file is complete.
+    t_end, last, stable = time.time() + 120, -1, 0
+    while time.time() < t_end:
+        if pr.poll() is not None:
+            break
+        sz = os.path.getsize(pdf_path) if os.path.isfile(pdf_path) else -1
+        stable = stable + 1 if (sz > 1000 and sz == last) else 0
+        last = sz
+        if stable >= 4:
+            break
+        time.sleep(0.25)
+    if pr.poll() is None:
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pr.pid)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        except Exception:
+            pass
+    return os.path.isfile(pdf_path) and os.path.getsize(pdf_path) > 1000
+
+
+# ==========================================================================
 #  Calculation table (drawn as filled shapes + lines + text, not a native
 #  TextTable - native TextTables have crashed MicroStation 2026 from Python)
 #  Layout units are multiples of the table text height; x right, y DOWN.
@@ -3550,8 +3897,12 @@ class PreviewWidget(QWidget):
 
     def paintEvent(self, ev):
         qp = QPainter(self)
+        self.paint_to(qp)
+        qp.end()
+
+    def paint_to(self, qp):
         qp.setRenderHint(QPainter.Antialiasing)
-        qp.fillRect(self.rect(), QColor(tc("#0D1117")))
+        qp.fillRect(QRectF(0, 0, self.width(), self.height()), QColor(tc("#0D1117")))
         d = self.design
         if d is None:
             return
@@ -3564,7 +3915,7 @@ class PreviewWidget(QWidget):
                 self._section(qp, d)
         except Exception as ex:   # keep the UI alive on bad inputs
             qp.setPen(QColor(tc("#F85149")))
-            qp.drawText(self.rect(), Qt.AlignCenter, "Preview error: %s" % ex)
+            qp.drawText(QRectF(0, 0, self.width(), self.height()), Qt.AlignCenter, "Preview error: %s" % ex)
 
     def _fit(self, xs, ys, pad=28, equal=True):
         """pad = one margin in pixels, or (left, top, right, bottom)."""
@@ -3676,6 +4027,8 @@ class PreviewWidget(QWidget):
         qp.setPen(QColor(tc("#8B949E")))
         qp.setFont(QFont("Segoe UI", 8))
         if dims:
+            if getattr(self, "export", False):
+                return
             hdr = QColor(tc("#0D1117"))
             hdr.setAlpha(220)
             qp.fillRect(QRectF(0, 0, self.width(), 42), hdr)
@@ -3931,11 +4284,14 @@ class TablePreview(QWidget):
 
     def paintEvent(self, ev):
         qp = QPainter(self)
+        self.paint_to(qp)
+        qp.end()
+
+    def paint_to(self, qp):
         qp.setRenderHint(QPainter.Antialiasing)
         qp.setRenderHint(QPainter.TextAntialiasing)
-        qp.fillRect(self.rect(), QColor(tc("#0D1117")))
+        qp.fillRect(QRectF(0, 0, self.width(), self.height()), QColor(tc("#0D1117")))
         if not self.data:
-            qp.end()
             return
         prims, W, H = self.data
         sc = min((self.width() - 24) / W, (self.height() - 24) / H)
@@ -3972,7 +4328,6 @@ class TablePreview(QWidget):
                 al = {"L": Qt.AlignLeft, "C": Qt.AlignHCenter, "R": Qt.AlignRight}[jt] | Qt.AlignVCenter
                 x0 = X(x) - (0 if jt == "L" else (wbox / 2.0 if jt == "C" else wbox))
                 qp.drawText(QRectF(x0, Y(y) - px, wbox, 2 * px), al, txt)
-        qp.end()
 
 
 class MainWindow(QWidget):
@@ -4353,7 +4708,8 @@ class MainWindow(QWidget):
         self.status = QLabel("")
         self._scol(self.status, "#8B949E")
         ft.addWidget(self.status, 1)
-        b_rep = QPushButton("Export Report\u2026")
+        b_rep = QPushButton("Export PDF Report\u2026")
+        b_rep.setToolTip("PDF with the plan, section and calculation table images plus all calculations, checks and stage-storage")
         b_rep.clicked.connect(self.export_report)
         self.b_tbl = QPushButton("\u25A6  Place Calc Table")
         self.b_tbl.setToolTip("Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)")
@@ -4997,30 +5353,100 @@ class MainWindow(QWidget):
         d = self.design
         if d is None:
             return
-        fn, _ = QFileDialog.getSaveFileName(self, "Save design report", "SWM_Basin_Report.html", "HTML (*.html)")
+        fn, _ = QFileDialog.getSaveFileName(self, "Save PDF design report", "SWM_Basin_Report.pdf", "PDF (*.pdf)")
         if not fn:
             return
-        h = ["<html><head><meta charset='utf-8'><title>%s</title>"
-             "<style>body{font-family:Segoe UI,Arial;margin:24px;color:#1F2328}table{border-collapse:collapse;margin-bottom:18px}"
-             "td,th{border:1px solid #D0D7DE;padding:4px 8px;text-align:left}th{background:#F6F8FA}"
-             ".PASS{color:#1A7F37;font-weight:700}.WARN{color:#9A6700;font-weight:700}.FAIL{color:#CF222E;font-weight:700}.INFO{color:#0969DA;font-weight:700}</style></head><body>" % APP_TITLE,
-             "<h1>%s</h1><p>%s &middot; generated %s<br>Created by %s &middot; build %s</p>" % (APP_TITLE, REF_MANUAL, datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), APP_AUTHOR, BUILD_DATE),
-             "<h2>Compliance</h2><table><tr><th>Status</th><th>Criterion</th><th>Result</th><th>Reference</th></tr>"]
-        for s, t, de, rf in d.checks:
-            h.append("<tr><td class='%s'>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (s, s, t, de, rf))
-        h.append("</table><h2>Summary</h2><table>")
-        for a, b in d.summary_rows():
-            h.append("<tr><th>%s</th><td>%s</td></tr>" % (a, b))
-        h.append("</table><h2>Inputs</h2><table>")
-        for k in sorted(d.p):
-            h.append("<tr><th>%s</th><td>%s</td></tr>" % (k, d.p[k]))
-        h.append("</table><h2>Stage-storage</h2><table><tr><th>Elev. (ft)</th><th>Area (sf)</th><th>Storage (cf)</th></tr>")
-        for z, a, v in d.r["stage_storage"]:
-            h.append("<tr><td>%.2f</td><td>%.0f</td><td>%.0f</td></tr>" % (z, a, v))
-        h.append("</table><p><i>Concept-level design aid. Final design requires routing, geotechnical analyses and agency review.</i></p></body></html>")
-        with open(fn, "w", encoding="utf-8") as fh:
-            fh.write("".join(h))
-        self.status.setText("Report saved: %s" % fn)
+        if not fn.lower().endswith(".pdf"):
+            fn += ".pdf"
+        self.status.setText("Building PDF report\u2026")
+        QApplication.processEvents()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            ok, out = write_pdf_report(d, fn)
+        except Exception as ex:
+            ok, out = False, None
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, APP_TITLE, "PDF report failed:\n%s" % ex)
+            self.status.setText("PDF report failed.")
+            return
+        QApplication.restoreOverrideCursor()
+        if ok:
+            self.status.setText("PDF report saved: %s" % out)
+        else:
+            self.status.setText("No PDF printer (Edge / Chrome) found - HTML report saved: %s" % out)
+        try:
+            import os
+            os.startfile(out)
+        except Exception:
+            pass
+
+
+# ==========================================================================
+#  PDF report export (light-theme previews rendered at 3x + HTML -> PDF)
+# ==========================================================================
+REPORT_SS = 3.0                                             # supersampling for crisp print images
+REPORT_VIEWS = (("dims", 1000, 700), ("section", 1000, 560))
+
+
+def render_report_images(d, folder):
+    """Plan (with dimensions), section and calc table as PNGs in folder. Returns the three file names."""
+    import os
+    from PyQt5.QtGui import QImage
+    old = THEME["mode"]
+    THEME["mode"] = "light"
+    names = []
+    try:
+        jobs = [(PreviewWidget(m), w, h, "swm_%s.png" % m) for m, w, h in REPORT_VIEWS]
+        tp = TablePreview()
+        tp.set_design(d)
+        if tp.data:
+            _, tw, th = tp.data
+            jobs.append((tp, 1000, int(round(24 + (1000 - 24) * th / tw)), "swm_table.png"))
+        else:
+            jobs.append((tp, 1000, 700, "swm_table.png"))
+        for wdg, w, h, nm in jobs:
+            if isinstance(wdg, PreviewWidget):
+                wdg.export = True
+                wdg.set_design(d)
+            wdg.resize(w, h)
+            img = QImage(int(w * REPORT_SS), int(h * REPORT_SS), QImage.Format_RGB32)
+            img.setDotsPerMeterX(int(round(96 / 0.0254)))     # point fonts at screen size; qp.scale supersamples
+            img.setDotsPerMeterY(int(round(96 / 0.0254)))
+            img.fill(QColor(255, 255, 255))
+            qp = QPainter(img)
+            qp.scale(REPORT_SS, REPORT_SS)
+            wdg.paint_to(qp)
+            qp.end()
+            img.save(os.path.join(folder, nm), "PNG")
+            names.append(nm)
+            wdg.deleteLater()
+    finally:
+        THEME["mode"] = old
+    return names
+
+
+def write_pdf_report(d, pdf_path):
+    """Returns (True, pdf_path) or (False, html_path) when no headless browser is available."""
+    import os
+    import tempfile
+    work = os.path.join(tempfile.gettempdir(), "swm_report")
+    os.makedirs(work, exist_ok=True)
+    imgs = render_report_images(d, work)
+    html = report_html(d, imgs[0], imgs[1], imgs[2], datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+    hp = os.path.join(work, "SWM_Basin_Report.html")
+    with open(hp, "w", encoding="utf-8") as fh:
+        fh.write(html)
+    if html_to_pdf(hp, os.path.abspath(pdf_path)):
+        return True, os.path.abspath(pdf_path)
+    # fallback: self-contained HTML beside the requested PDF
+    import base64
+    for nm in imgs:
+        with open(os.path.join(work, nm), "rb") as fh:
+            html = html.replace("src='%s'" % nm, "src='data:image/png;base64,%s'" % base64.b64encode(fh.read()).decode("ascii"))
+    alt = os.path.splitext(os.path.abspath(pdf_path))[0] + ".html"
+    with open(alt, "w", encoding="utf-8") as fh:
+        fh.write(html)
+    return False, alt
 
 
 # ==========================================================================

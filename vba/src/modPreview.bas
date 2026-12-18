@@ -50,6 +50,7 @@ Private Const PIXFMT_24RGB As Long = &H21808
 Private Const UNIT_PIXEL As Long = 2
 Private Const UNIT_WORLD As Long = 0
 Private Const BMP_CLSID As String = "{557CF400-1A04-11D3-9A73-0000F81EF32E}"
+Private Const PNG_CLSID As String = "{557CF406-1A04-11D3-9A73-0000F81EF32E}"
 
 Private Type pvGUID
     Data1 As Long
@@ -160,6 +161,8 @@ Private mFontPx As Double
 Private mFontBold As Boolean
 Private mFontArial As Boolean
 Private mToggle As Object
+Private mSS As Double            ' report supersampling (world scale); 1 for on-screen previews
+Private mExport As Boolean        ' report export: no interactive hints
 Private mTin As clsGroundTIN
 
 '==========================================================================
@@ -274,7 +277,7 @@ EH:
     Resume ShowErr
 ShowErr:
     On Error Resume Next
-    GdipResetWorldTransform mG
+    pvResetXf
     pvSetFont PV_PT10, False, False
     pvTextIn "Preview error: " & emsg, 0#, 0#, mW, mH, 1, pvTA("#F85149", 255)
     On Error GoTo 0
@@ -336,6 +339,50 @@ Public Function RenderLogo(ByVal wPx As Long, ByVal hPx As Long) As String
 End Function
 
 '==========================================================================
+'  PDF report images: light theme, ss x supersampled PNG (logical size wPx x hPx)
+'==========================================================================
+Public Function RenderReportImage(ByVal mode As String, d As clsBasinDesign, ByVal wPx As Long, ByVal hPx As Long, _
+                                  ByVal ss As Double, ByVal fp As String) As Boolean
+    Dim md As String, oldDark As Boolean
+    RenderReportImage = False
+    md = LCase$(Trim$(mode))
+    oldDark = gDark
+    gDark = False
+    If Not pvBegin(CLng(wPx * ss), CLng(hPx * ss)) Then
+        gDark = oldDark
+        Exit Function
+    End If
+    mW = wPx: mH = hPx
+    mSS = ss
+    mExport = True
+    pvResetXf
+    pvSetFont PV_PT10, False, False
+    GdipGraphicsClear mG, pvArgb(255, 255, 255, 255)
+    Set mTin = d.Tin
+    On Error Resume Next
+    Select Case md
+    Case "dims"
+        pvPlan d, True
+    Case "table"
+        pvTable d
+    Case Else
+        pvSection d
+    End Select
+    Err.Clear
+    On Error GoTo 0
+    RenderReportImage = pvSave(fp, True)
+    pvFinish
+    mSS = 1#: mExport = False
+    Set mTin = Nothing
+    gDark = oldDark
+End Function
+
+Private Sub pvResetXf()
+    GdipResetWorldTransform mG
+    If mSS <> 1# And mSS > 0# Then GdipScaleWorldTransform mG, CSng(mSS), CSng(mSS), 0
+End Sub
+
+'==========================================================================
 '  GDI+ session
 '==========================================================================
 Private Function pvBegin(ByVal wPx As Long, ByVal hPx As Long) As Boolean
@@ -345,6 +392,7 @@ Private Function pvBegin(ByVal wPx As Long, ByVal hPx As Long) As Boolean
     If wPx < 1 Then wPx = 1
     If hPx < 1 Then hPx = 1
     mW = wPx: mH = hPx
+    mSS = 1#: mExport = False
     mZoom = 1#: mPanX = 0#: mPanY = 0#
     ' GDI+ stays started between renders (ShutdownPreview releases it)
     If mTok = 0 Then
@@ -430,7 +478,7 @@ Private Function pvFileExists(ByVal fp As String) As Boolean
     Err.Clear
 End Function
 
-Private Function pvSave(ByVal fp As String) As Boolean
+Private Function pvSave(ByVal fp As String, Optional ByVal png As Boolean = False) As Boolean
     Dim clsid As pvGUID
     pvSave = False
     If mBmp = 0 Then Exit Function
@@ -440,7 +488,7 @@ Private Function pvSave(ByVal fp As String) As Boolean
         Err.Clear
         On Error GoTo 0
     End If
-    If CLSIDFromString(StrPtr(BMP_CLSID), clsid) <> 0 Then Exit Function
+    If CLSIDFromString(StrPtr(IIf(png, PNG_CLSID, BMP_CLSID)), clsid) <> 0 Then Exit Function
     pvSave = (GdipSaveImageToFile(mBmp, StrPtr(fp), clsid, 0) = 0)
 End Function
 
@@ -996,6 +1044,7 @@ Private Sub pvPlan(d As clsBasinDesign, ByVal dims As Boolean)
 
     pvSetFont PV_PT8, False, False
     If dims Then
+        If mExport Then Exit Sub
         pvFillRect 0#, 0#, mW, 42#, pvTA("#0D1117", 220)
         pvTextBL "PLAN DIMENSIONS (ft)  | zoom " & CStr(CLng(mZoom * 100#)) & "%", 10#, 16#, pvTA("#8B949E", 255)
         If Len(gDimsHint) > 0 Then
@@ -1453,7 +1502,7 @@ Private Sub pvTable(d As clsBasinDesign)
             End If
         End Select
     Next pr
-    GdipResetWorldTransform mG
+    pvResetXf
 End Sub
 
 '==========================================================================
@@ -1579,7 +1628,7 @@ Private Function pvB64(ByVal s As String) As Byte()
     pvB64 = outB
 End Function
 
-Private Function pvLogoB64() As String
+Public Function pvLogoB64() As String
     ' VDOT_LOGO_PNG_B64 from the Python source (341 x 91 PNG)
     Dim s As String
     s = s & "iVBORw0KGgoAAAANSUhEUgAAAVUAAABbCAYAAADDcRbqAAAkLklEQVR42u19d5gUVfb2e25VdZjpCQxhyGFE0gAzBEVUJCgqJkyg"

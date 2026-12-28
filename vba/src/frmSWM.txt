@@ -96,6 +96,7 @@ Private mDefs As Object               ' modConst.DefaultParams()
 Private mThemed As Collection         ' Array(control, role, hex)
 Private mLvl As Object                ' level name -> CheckBox
 Private mPlaceholder As Object        ' placeholder label of cont_filter
+Private mPh As Object                 ' text key -> placeholder label (plan sheet line edits)
 Private mDesign As clsBasinDesign
 Private mTblDesign As clsBasinDesign
 Private mTin As clsGroundTIN
@@ -147,7 +148,7 @@ Private mGrpY As Double
 ' controls
 Private mpLeft As Object
 Private mpRight As Object
-Private mLeftFr(0 To 5) As Object
+Private mLeftFr(0 To 6) As Object
 Private mCtlSeq As Long
 Private mTabLbl(0 To 1) As Collection
 Private mTabUL(0 To 1) As Object
@@ -163,6 +164,7 @@ Private chipWarn As Object
 Private chipFail As Object
 Private lblStatus As Object
 Private btnRep As Object
+Private btnSheet As Object
 Private btnTbl As Object
 Private btnUndo As Object
 Private btnGen As Object
@@ -235,6 +237,7 @@ Private Sub UserForm_Initialize()
     Set mHistLbl = New Collection
     Set mInvalid = CreateObject("Scripting.Dictionary")
     Set mTips = CreateObject("Scripting.Dictionary")
+    Set mPh = CreateObject("Scripting.Dictionary")
     Set mW = CreateObject("Scripting.Dictionary")
     Set mSpinCtl = CreateObject("Scripting.Dictionary")
     Set mSpec = CreateObject("Scripting.Dictionary")
@@ -271,6 +274,7 @@ Private Sub UserForm_Initialize()
     BuildHydraulicsTab
     BuildOutletTab
     BuildOptionsTab
+    BuildSheetTab
     BuildRight
     BuildFooter
 
@@ -895,14 +899,14 @@ End Function
 ' ==========================================================================
 Private Sub BuildLeft()
     Dim caps As Variant, i As Long, pg As Object, fr As Object
-    caps = Array("Site", "Basin", "Embankment", "Hydraulics", "Outlet Works", "Options")
+    caps = Array("Site", "Basin", "Embankment", "Hydraulics", "Outlet Works", "Options", "Plan Sheet")
     Set mpLeft = Me.Controls.Add("Forms.MultiPage.1", NextCtlName())
     mpLeft.Left = MARGIN_X
     mpLeft.Top = MARGIN_Y + HDR_H
     mpLeft.Width = LEFT_W
     mpLeft.Height = 300
     mpLeft.Pages.Clear
-    For i = 0 To 5
+    For i = 0 To 6
         Set pg = mpLeft.Pages.Add("pgL" & CStr(i), CStr(caps(i)))
         pg.ScrollBars = 2
         pg.KeepScrollBarsVisible = 2
@@ -1148,6 +1152,83 @@ Private Sub BuildLevelGroup()
 End Sub
 
 ' ==========================================================================
+'  Plan Sheet tab (Python "Plan Sheet" page)
+' ==========================================================================
+Private Sub BuildSheetTab()
+    Dim lb As Object, s As String, h As Double
+    BeginPage 6
+    BeginGroup "Sheet"
+    RowLineText "Basin no.", "sh_basin_no", "1", "Used in SWM BASIN #n DETAIL SHEET, plan and section titles"
+    RowCombo "Sheet size", "sh_size", SHEET_SIZES(), _
+             "PDF page size; the sheet is drawn full size (35"" x 23"") and fitted"
+    RowCombo "Output", "sh_output", SHEET_OUTPUTS(), _
+             "The DGN sheet model is created in the active file (MicroStation only); the PDF is written next to the file you choose"
+    RowLineText "Border DGN", "sh_border", SHEET_BORDER_FILE & " beside the script", _
+                "VDOT plan-sheet border copied into the DGN sheet model. Blank = " & SHEET_BORDER_FILE & " beside the script; " & _
+                "a built-in copy of the border is drawn when it is not found (always used for the PDF)", True
+    EndGroup
+    BeginGroup "Title block"
+    RowLineText "Route", "sh_route", "e.g. 81", ""
+    RowLineText "Project", "sh_project", "e.g. 0081-095-094, C501", ""
+    RowLineText "Sheet no.", "sh_sheet_no", "e.g. 2D(2)", ""
+    EndGroup
+    BeginGroup "Header"
+    RowLineText "Project manager", "sh_pm", "", ""
+    RowLineText "Surveyed by, date", "sh_survey", "", ""
+    RowLineText "Design by", "sh_design", "", ""
+    RowLineText "Subsurface utility by, date", "sh_sue", "", ""
+    EndGroup
+    BeginGroup "Contents"
+    s = "Plan (proposed + existing contours, embankment, riser, barrel, emergency spillway, outlet protection, " & _
+        "section cuts, north arrow, auto scale), Sections A-A and B-B with WQV / design (10-yr) / 100-yr water " & _
+        "surfaces and leaders, basin data table with the Ch. 11 check summary, legend, notes and scale bars. " & _
+        "DGN elements go on " & LV_SHEET & " / " & LV_SHEET_GRID & " and the HYD_SWM levels (ByLevel)."
+    h = EstLines(s, GRP_W - 24, 10) * LINE_H + 4
+    Set lb = NewLabel(mGrp, s, LBL_X, mGrpY, GRP_W - 20, h, "#C9D1D9", 10, False, 1, True)
+    mGrpY = mGrpY + h + ROW_GAP
+    EndGroup
+    EndPage
+End Sub
+
+' QLineEdit row with a placeholder label drawn behind a transparent TextBox (optional browse button).
+Private Sub RowLineText(ByVal lab As String, ByVal key As String, ByVal placeholder As String, ByVal tip As String, _
+                        Optional ByVal withBrowse As Boolean = False)
+    Dim rh As Double, fy As Double, tb As Object, ph As Object, w As Double, b As Object
+    rh = RowLabel(lab, tip)
+    fy = mGrpY + (rh - ROW_H) / 2#
+    w = FLD_W
+    If withBrowse Then w = FLD_W - 30
+    If Len(placeholder) > 0 Then
+        Set ph = NewLabel(mGrp, placeholder, FLD_X + 4, fy + 3, w - 8, ROW_H - 5, "#6E7681", 10, False, 1, False)
+        mPh.Add key, ph
+    End If
+    Set tb = mGrp.Controls.Add("Forms.TextBox.1", NextCtlName())
+    tb.Left = FLD_X
+    tb.Top = fy
+    tb.Width = w
+    tb.Height = ROW_H
+    tb.SpecialEffect = 0
+    tb.BorderStyle = 1
+    tb.BackStyle = 0
+    Fnt tb, 10, False
+    tb.ControlTipText = tip
+    mBlock = True
+    tb.Text = ""
+    If mDefs.Exists(key) Then tb.Text = CStr(mDefs.Item(key))
+    mBlock = False
+    If Not ph Is Nothing Then ph.Visible = (Len(tb.Text) = 0)
+    mSpec.Add key, Array("t", 0#, 0#, 0, 0#, "")
+    mW.Add key, tb
+    Hook tb, "txt:" & key
+    Reg tb, "input", ""
+    If withBrowse Then
+        Set b = NewButton(mGrp, ChrW(&H2026), FLD_X + FLD_W - 26, fy, 26, ROW_H, "btn:shbrowse", "btn")
+        b.ControlTipText = "Browse for the VDOT plan-sheet border DGN"
+    End If
+    mGrpY = mGrpY + rh + ROW_GAP
+End Sub
+
+' ==========================================================================
 '  Right result tabs
 ' ==========================================================================
 Private Sub BuildRight()
@@ -1283,6 +1364,10 @@ Private Sub BuildFooter()
     Set lblStatus = NewLabel(Me, "", MARGIN_X, 0, 300, FOOT_H, "", 10, False, 1, False, "status")
     Set btnRep = NewButton(Me, "Export PDF Report" & ChrW(&H2026), 0, 0, 128, FOOT_H, "btn:rep", "btn")
     btnRep.ControlTipText = "PDF with the plan, section and calculation table images plus all calculations, checks and stage-storage"
+    Set btnSheet = NewButton(Me, ChrW(&H25A4) & "  Plan Sheet" & ChrW(&H2026), 0, 0, 104, FOOT_H, "btn:sheet", "btn")
+    Fnt btnSheet, 10, True, "Segoe UI Symbol"
+    btnSheet.ControlTipText = "VDOT SWM basin detail sheet (plan, sections A-A / B-B, data table) as a PDF and/or a DGN sheet model " & _
+                              "on the VDOT border - set it up on the Plan Sheet tab"
     Set btnTbl = NewButton(Me, ChrW(&H25A6) & "  Place Calc Table", 0, 0, 128, FOOT_H, "btn:tbl", "btn")
     Fnt btnTbl, 10, True, "Segoe UI Symbol"
     btnTbl.ControlTipText = "Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)"
@@ -1433,12 +1518,13 @@ Private Sub LayoutAll()
     lblCredit.Width = lblSub.Width
     ' ---- footer
     fy = ih - MARGIN_Y - FOOT_H
-    btnClose.Top = fy: btnGen.Top = fy: btnUndo.Top = fy: btnTbl.Top = fy: btnRep.Top = fy
+    btnClose.Top = fy: btnGen.Top = fy: btnUndo.Top = fy:     btnTbl.Top = fy: btnRep.Top = fy: btnSheet.Top = fy
     btnClose.Left = iw - MARGIN_X - btnClose.Width
     btnGen.Left = btnClose.Left - 6 - btnGen.Width
     btnUndo.Left = btnGen.Left - 6 - btnUndo.Width
     btnTbl.Left = btnUndo.Left - 6 - btnTbl.Width
-    btnRep.Left = btnTbl.Left - 6 - btnRep.Width
+        btnSheet.Left = btnTbl.Left - 6 - btnSheet.Width
+        btnRep.Left = btnSheet.Left - 6 - btnRep.Width
     lblStatus.Left = MARGIN_X
     lblStatus.Top = fy + 5
     lblStatus.Height = FOOT_H - 5
@@ -1989,6 +2075,8 @@ Private Sub ButtonClick(ByVal nm As String)
         Case "lvloff": ToggleLevels LEVELS_OFF(), False, True
         Case "dimapply": DimApply
         Case "rep": ExportReport
+        Case "sheet": ExportPlanSheet
+        Case "shbrowse": BrowseBorder
         Case "tbl": PlaceTable
         Case "undo": RemoveLast
         Case "gen": DoGenerate
@@ -2016,7 +2104,11 @@ Private Sub OnTextChange(ByVal nm As String)
     If Not mSpec.Exists(nm) Then Exit Sub
     sp = mSpec.Item(nm)
     If sp(0) = "t" Then
-        mPlaceholder.Visible = (Len(mW.Item(nm).Text) = 0)
+        If mPh.Exists(nm) Then
+            mPh.Item(nm).Visible = (Len(mW.Item(nm).Text) = 0)
+        ElseIf nm = "cont_filter" Then
+            mPlaceholder.Visible = (Len(mW.Item(nm).Text) = 0)
+        End If
     Else
         mDirty.Item(nm) = True
     End If
@@ -2341,7 +2433,7 @@ Private Sub JumpToKey(ByVal key As String)
     Set fr = c.Parent
     Set pg = fr.Parent
     idx = -1
-    For i = 0 To 5
+    For i = 0 To 6
         If mLeftFr(i).Name = pg.Name Then idx = i
     Next i
     If idx < 0 Then Exit Sub
@@ -3479,6 +3571,9 @@ Public Function ApplyValues(d As Object) As Long
     Next k
     mBlock = sv
     If mW.Exists("cont_filter") Then mPlaceholder.Visible = (Len(mW.Item("cont_filter").Text) = 0)
+    For Each k In mPh.Keys
+        mPh.Item(k).Visible = (Len(mW.Item(k).Text) = 0)
+    Next k
     Recompute
     ApplyValues = n
 End Function
@@ -3676,4 +3771,86 @@ XErr:
     Resume XFail
 XFail:
     SetStatus "PDF report failed: " & emsg, "#F85149"
+End Sub
+
+' Python export_plan_sheet: the VDOT detail sheet as a PDF and/or a DGN sheet model.
+Private Sub ExportPlanSheet()
+    Dim dsn As clsBasinDesign, vals As Object, info As Object, outSel As String, wantPdf As Boolean, wantDgn As Boolean
+    Dim fn As String, nm As String, i As Long, ch As String, prevU As Boolean, outF As String, okPdf As Boolean
+    Dim content As clsSheetBuilder, border As clsSheetBuilder, meta As Object, msgs As String, txt As String
+    Dim mName As String, note As String, n As Long, emsg As String
+    Set dsn = mDesign
+    If dsn Is Nothing Then Exit Sub
+    CommitPending
+    Set vals = GetValues()
+    Set info = modSheet.SheetInfo(vals)
+    outSel = CStr(vals.Item("sh_output"))
+    wantPdf = (VBA.Left$(outSel, 3) <> "DGN")
+    wantDgn = (VBA.Left$(outSel, 8) <> "PDF only")
+    If wantPdf Then
+        nm = CStr(info.Item("sh_basin_no"))
+        If Len(nm) = 0 Then nm = "1"
+        fn = ""
+        prevU = False
+        For i = 1 To Len(nm)
+            ch = VBA.Mid$(nm, i, 1)
+            If ch Like "[A-Za-z0-9_-]" Then
+                fn = fn & ch
+                prevU = False
+            ElseIf Not prevU Then
+                fn = fn & "_"
+                prevU = True
+            End If
+        Next i
+        fn = SaveFileDlg("Save plan sheet PDF", "SWM_Basin_" & fn & "_Plan_Sheet.pdf", "PDF (*.pdf)|*.pdf")
+        If Len(fn) = 0 Then Exit Sub
+        If LCase$(VBA.Right$(fn, 4)) <> ".pdf" Then fn = fn & ".pdf"
+    End If
+    SetStatus "Building plan sheet" & ChrW(&H2026), mStatusHex
+    DoEvents
+    On Error GoTo XErr
+    Set meta = modSheet.BuildPlanSheet(dsn, info, content, border)
+    If wantPdf Then
+        outF = modSheet.WritePlanSheetPdf(modSheet.SheetAllPrims(content, border), fn, CStr(vals.Item("sh_size")), okPdf)
+        If okPdf Then
+            msgs = "PDF saved: " & outF
+        Else
+            msgs = "no PDF printer (Edge / Chrome) - HTML saved: " & outF
+        End If
+    End If
+    If wantDgn Then
+        If Not W_Init(CStr(vals.Item("units"))) Then Err.Raise vbObjectError + 520, , W_LastError
+        n = modSheet.WritePlanSheetDgn(content, border, meta, vals, CStr(vals.Item("units")), mName, note)
+        If Len(msgs) > 0 Then msgs = msgs & "; "
+        msgs = msgs & "sheet model '" & mName & "' (" & CStr(n) & " elements, 1"" = " & CStr(CLng(meta.Item("S"))) & "', " & note & ")"
+        On Error Resume Next
+        CadInputQueue.SendKeyin "MODEL ACTIVE """ & mName & """"
+        CadInputQueue.SendKeyin "FIT VIEW EXTENDED"
+        Err.Clear
+    End If
+    On Error GoTo 0
+    txt = "Plan sheet: " & msgs
+    If wantDgn Then txt = txt & "  - switch back to the 3D model before generating again."
+    SetStatus txt, mStatusHex
+    If wantPdf And Len(outF) > 0 Then
+        On Error Resume Next
+        ShellExecuteW 0, StrPtr("open"), StrPtr(outF), 0, 0, 1
+        Err.Clear
+    End If
+    Exit Sub
+XErr:
+    emsg = Err.Description
+    Resume XFail
+XFail:
+    MsgBox "Plan sheet failed:" & vbLf & emsg, vbExclamation, APP_TITLE
+    SetStatus "Plan sheet failed: " & emsg, "#F85149"
+End Sub
+
+Private Sub BrowseBorder()
+    Dim fn As String, cur As String, dirP As String
+    cur = Trim$(CStr(mW.Item("sh_border").Text))
+    If InStrRev(cur, "\") > 0 Then dirP = VBA.Left$(cur, InStrRev(cur, "\") - 1)
+    fn = OpenFileDlg("VDOT plan-sheet border DGN", "MicroStation DGN (*.dgn)|*.dgn", dirP)
+    If Len(fn) = 0 Then Exit Sub
+    mW.Item("sh_border").Text = fn
 End Sub

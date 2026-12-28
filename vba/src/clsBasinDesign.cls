@@ -2304,16 +2304,22 @@ Public Function contour_annotation() As Variant
         contour_annotation = mCtAnn
         Exit Function
     End If
-    Dim cts As Collection, mode As String, hT As Double, spacing As Double, iv As Double, dec As Long
+    mCtAnn = contour_annotation_ex(proposed_contours(), PS("ct_label"), CDbl(P.Item("ct_text_h")), CDbl(P.Item("ct_label_sp")))
+    mCtAnnOk = True
+    contour_annotation = mCtAnn
+End Function
+
+' Python _contour_annotation(cts, mode, h, spacing): the plan sheet passes its own contours, height and spacing.
+Public Function contour_annotation_ex(cts As Collection, ByVal mode As String, ByVal textH As Double, _
+                                      ByVal labelSp As Double) As Variant
+    Dim hT As Double, spacing As Double, iv As Double, dec As Long
     Dim lines As Collection, labels As Collection, itv As Variant, it As Variant, zz As Double, major As Boolean
     Dim pl As Variant, np As Long, want As Boolean, cum() As Double, i As Long, Ltot As Double, txt As String
     Dim gap As Double, st() As Double, nst As Long, n As Long, k As Long, cutA() As Double, cutB() As Double
     Dim s As Double, a As Double, b As Double, pa_ As Variant, pb_ As Variant, ang As Double, c As Variant
     Dim s0 As Double, piece As Variant
-    Set cts = proposed_contours()
-    mode = PS("ct_label")
-    hT = MaxD(CDbl(P.Item("ct_text_h")), 0.01)
-    spacing = MaxD(CDbl(P.Item("ct_label_sp")), 5#)
+    hT = MaxD(textH, 0.01)
+    spacing = MaxD(labelSp, 5#)
     iv = CDbl(P.Item("ct_int"))
     If Abs(iv - Round(iv)) < 0.000000001 Then
         dec = 0
@@ -2381,9 +2387,22 @@ Public Function contour_annotation() As Variant
             If modGeom.NPts(piece) >= 2 Then lines.Add Array(zz, major, piece)
         End If
     Next itv
-    mCtAnn = Array(lines, labels)
-    mCtAnnOk = True
-    contour_annotation = mCtAnn
+    contour_annotation_ex = Array(lines, labels)
+End Function
+
+' Python grade_faces(): faces of the finished-grade surface (local feet).
+Public Function grade_faces() As Collection
+    Set grade_faces = GradeMesh().Faces
+End Function
+
+' Python _slice_tris: triangles as flat x/y/z arrays (3 entries per triangle).
+Public Function slice_tris(tx() As Double, ty() As Double, tz() As Double, ByVal nT As Long, _
+                           ByVal iv As Double, ByVal maj As Double) As Collection
+    If nT <= 0 Then
+        Set slice_tris = New Collection
+        Exit Function
+    End If
+    Set slice_tris = SliceTris(tx, ty, tz, nT, iv, maj)
 End Function
 
 ' Python _at

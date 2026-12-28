@@ -594,7 +594,7 @@ Public Function HtmlToPdf(ByVal htmlPath As String, ByVal pdfPath As String) As 
     HtmlToPdf = (FileLen0(pdfPath) > 1000)
 End Function
 
-Private Sub WriteUtf8File(ByVal path As String, ByVal txt As String)
+Public Sub WriteUtf8File(ByVal path As String, ByVal txt As String)
     Dim st As Object, bin As Object
     Set st = CreateObject("ADODB.Stream")
     st.Type = 2
@@ -672,7 +672,7 @@ Public Function WritePdfReport(d As clsBasinDesign, ByVal pdfPath As String, ByR
 End Function
 
 ' Delete the per-export work folder (Edge profile included); files still locked are left behind.
-Private Sub RemoveWork(ByVal work As String)
+Public Sub RemoveWork(ByVal work As String)
     Dim fso As Object
     On Error Resume Next
     Set fso = CreateObject("Scripting.FileSystemObject")

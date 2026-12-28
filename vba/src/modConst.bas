@@ -42,6 +42,8 @@ Public Const LV_POOL As String = "HYD_SWM_WATER_POOL"
 Public Const LV_WQ As String = "HYD_SWM_WATER_WQ"
 Public Const LV_DES As String = "HYD_SWM_WATER_DESIGN"
 Public Const LV_Q100 As String = "HYD_SWM_WATER_Q100"
+Public Const LV_SHEET As String = "HYD_SWM_SHEET"
+Public Const LV_SHEET_GRID As String = "HYD_SWM_SHEET_GRID"
 
 ' Array(Array(r, g, b), weight, purpose) for a HYD_SWM level, or Empty
 Public Function SWM_LEVEL_SPEC(ByVal nm As String) As Variant
@@ -57,6 +59,8 @@ Public Function SWM_LEVEL_SPEC(ByVal nm As String) As Variant
         Case LV_WQ: SWM_LEVEL_SPEC = Array(Array(120, 200, 235), 1, "Water-quality volume water surface")
         Case LV_DES: SWM_LEVEL_SPEC = Array(Array(70, 150, 220), 1, "Design-storm water surface")
         Case LV_Q100: SWM_LEVEL_SPEC = Array(Array(35, 95, 200), 1, "100-yr water surface")
+        Case LV_SHEET: SWM_LEVEL_SPEC = Array(0, 1, "Plan sheet border, frames, titles, data table, notes, scale bars")
+        Case LV_SHEET_GRID: SWM_LEVEL_SPEC = Array(Array(170, 170, 170), 0, "Plan sheet section grid and grid labels")
         Case Else: SWM_LEVEL_SPEC = Empty
     End Select
 End Function
@@ -234,7 +238,36 @@ Public Function DefaultParams() As Object
     dct.Add "tbl_text_h", 2#
     dct.Add "tbl_checks", True
     dct.Add "tbl_storage", True
+    ' Plan sheet
+    dct.Add "sh_basin_no", "1"
+    dct.Add "sh_route", ""
+    dct.Add "sh_project", ""
+    dct.Add "sh_sheet_no", ""
+    dct.Add "sh_pm", ""
+    dct.Add "sh_survey", ""
+    dct.Add "sh_design", ""
+    dct.Add "sh_sue", ""
+    dct.Add "sh_size", SHEET_SIZES()(0)
+    dct.Add "sh_output", SHEET_OUTPUTS()(0)
+    dct.Add "sh_border", ""
     Set DefaultParams = dct
+End Function
+
+' Plan sheet page sizes / outputs (Python SHEET_SIZES, SHEET_PAGES, SHEET_OUTPUTS)
+Public Function SHEET_SIZES() As Variant
+    SHEET_SIZES = Array("Full size 35 x 23 in", "Half size 17.5 x 11.5 in", "11 x 17 in (fit to page)")
+End Function
+
+Public Function SHEET_PAGE(ByVal sizeName As String) As Variant
+    Select Case sizeName
+        Case SHEET_SIZES()(1): SHEET_PAGE = Array(17.5, 11.5)
+        Case SHEET_SIZES()(2): SHEET_PAGE = Array(17#, 11#)
+        Case Else: SHEET_PAGE = Array(35#, 23#)
+    End Select
+End Function
+
+Public Function SHEET_OUTPUTS() As Variant
+    SHEET_OUTPUTS = Array("PDF + DGN sheet model", "PDF only", "DGN sheet model only")
 End Function
 
 ' --------------------------------------------------------------------------

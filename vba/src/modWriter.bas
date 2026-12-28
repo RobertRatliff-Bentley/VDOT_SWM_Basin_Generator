@@ -150,7 +150,7 @@ Private Function wrLevel(ByVal key As String) As Level
         spec = SWM_LEVEL_SPEC(nm)
         If IsArray(spec) Then
             On Error Resume Next
-            lv.ElementColor = wrColor(spec(0))
+            If IsArray(spec(0)) Then lv.ElementColor = wrColor(spec(0)) Else lv.ElementColor = CLng(spec(0))
             lv.ElementLineWeight = CLng(spec(1))
             Set lv.ElementLineStyle = ActiveDesignFile.LineStyles("0")
             lv.Description = CStr(spec(2))
@@ -780,6 +780,294 @@ Public Function W_Delete(ids As Collection) As Long
     Next v
     W_Delete = n
 End Function
+
+' ==========================================================================
+'  Plan sheet model (Python SheetDgnWriter / write_plan_sheet_dgn)
+' ==========================================================================
+' Creates a new sheet model, copies the VDOT border DGN into it (else writes the built-in border
+' primitives), then writes the content primitives at plot scale S (1 sheet inch = S ft).
+' Returns the number of content elements; the model name / border note come back ByRef.
+Public Function W_WriteSheet(content As Collection, border As Collection, ByVal S As Double, _
+                             ByVal borderPath As String, ByVal unitName As String, ByVal baseName As String, _
+                             ByRef nameOut As String, ByRef noteOut As String) As Long
+    Dim nm As String, k2 As Long, m As ModelReference, f As Double, wasOn As Boolean
+    Dim errN As Long, errS As String, errD As String
+    wrEnsureInit
+    nm = baseName
+    k2 = 2
+    Do While wrModelExists(nm)
+        nm = baseName & " (" & k2 & ")"
+        k2 = k2 + 1
+    Loop
+    Set m = Nothing
+    On Error Resume Next
+    Set m = ActiveDesignFile.Models.Add(Nothing, nm, "", msdModelTypeSheet, False)
+    If m Is Nothing Then
+        Err.Clear
+        Set m = ActiveDesignFile.Models.Add(ActiveModelReference, nm, "", msdModelTypeSheet, False)
+    End If
+    If m Is Nothing Then
+        Err.Clear
+        Set m = ActiveDesignFile.Models.Add(ActiveModelReference, nm, "", msdModelTypeNormal, False)
+    End If
+    Err.Clear
+    On Error GoTo 0
+    If m Is Nothing Then Err.Raise vbObjectError + 31, , "Could not create the sheet model '" & nm & "'."
+    nameOut = nm
+    ' elements built by the Create* functions take the active model's dimension (2D sheet)
+    m.Activate
+    f = S * wrModelFtK(m, unitName)
+    wasOn = ActiveSettings.AnnotationScaleEnabled
+    ActiveSettings.AnnotationScaleEnabled = False
+    On Error GoTo Failed
+    If Not wrCopyBorder(m, borderPath, S, unitName, noteOut) Then
+        wrSheetPrims m, border, f
+    End If
+    W_WriteSheet = wrSheetPrims(m, content, f)
+    ActiveSettings.AnnotationScaleEnabled = wasOn
+    Exit Function
+Failed:
+    errN = Err.Number
+    errS = Err.Source
+    errD = Err.Description
+    ActiveSettings.AnnotationScaleEnabled = wasOn
+    Err.Raise errN, errS, errD
+End Function
+
+Private Function wrModelExists(ByVal nm As String) As Boolean
+    Dim mm As ModelReference
+    For Each mm In ActiveDesignFile.Models
+        If StrComp(mm.Name, nm, vbTextCompare) = 0 Then
+            wrModelExists = True
+            Exit Function
+        End If
+    Next mm
+End Function
+
+' Master units per foot of a model (Python info.GetUorPerMeter() * ft_m, in master units).
+Private Function wrModelFtK(m As ModelReference, ByVal unitName As String) As Double
+    Dim mu As MeasurementUnit, ftM As Double, perM As Double
+    If Left$(unitName, 2) = "US" Then ftM = 1200# / 3937# Else ftM = 0.3048
+    perM = 0#
+    On Error Resume Next
+    mu = m.MasterUnit
+    If mu.Base = msdMeasurementBaseMeter Then
+        If mu.UnitsPerBaseDenominator <> 0 Then perM = mu.UnitsPerBaseNumerator / mu.UnitsPerBaseDenominator
+    End If
+    Err.Clear
+    On Error GoTo 0
+    If perM <= 0# Then perM = 1# / ftM
+    wrModelFtK = ftM * perM
+End Function
+
+' Python copy_border: copy the border DGN's graphics, scaled to S, with the plot-shape lower-left at 0,0.
+Private Function wrCopyBorder(m As ModelReference, ByVal path As String, ByVal S As Double, _
+                              ByVal unitName As String, ByRef note As String) As Boolean
+    Dim df As DesignFile, sm As ModelReference, ee As ElementEnumerator, el As Element, cp As Element
+    Dim cc As CopyContext, copies As New Collection, n As Long, kb As Double, k As Double
+    Dim sLo(1) As Double, sHi(1) As Double, cLo(1) As Double, cHi(1) As Double, rg As Range3d
+    Dim a(1) As Double, b(1) As Double, sc(1) As Double, tr(1) As Double, s0 As Double, i As Long
+    Dim t As Transform3d, first As Boolean, fn As String, msg As String
+    If Len(path) = 0 Then
+        note = "border DGN not found (" & path & ") - built-in border used"
+        Exit Function
+    End If
+    If Len(Dir$(path)) = 0 Then
+        note = "border DGN not found (" & path & ") - built-in border used"
+        Exit Function
+    End If
+    fn = Mid$(path, InStrRev(path, "\") + 1)
+    On Error GoTo Failed
+    Set df = OpenDesignFileForProgram(path, True)
+    Set sm = df.DefaultModelReference
+    kb = wrModelFtK(sm, unitName)
+    k = wrModelFtK(m, unitName)
+    Set cc = New CopyContext
+    first = True
+    Set ee = sm.Scan()
+    Do While ee.MoveNext
+        Set el = ee.Current
+        If el.IsGraphical Then
+            Set cp = Nothing
+            On Error Resume Next
+            Set cp = m.CopyElement(el, cc)
+            If Err.Number <> 0 Then Set cp = Nothing
+            Err.Clear
+            On Error GoTo Failed
+            If Not cp Is Nothing Then
+                n = n + 1
+                copies.Add cp
+                rg = el.Range
+                wrGrow sLo, sHi, rg, first
+                rg = cp.Range
+                wrGrow cLo, cHi, rg, first
+                first = False
+            End If
+        End If
+    Loop
+    df.Close
+    Set df = Nothing
+    If n = 0 Then Err.Raise vbObjectError + 32, , "no border elements copied"
+    ' copy = a * source + b per axis (CopyElement may change units); then map source feet to sheet
+    For i = 0 To 1
+        If sHi(i) - sLo(i) > 0.000000001 And cHi(i) - cLo(i) > 0.000000001 Then
+            a(i) = (cHi(i) - cLo(i)) / (sHi(i) - sLo(i))
+        Else
+            a(i) = 1#
+        End If
+        b(i) = cLo(i) - a(i) * sLo(i)
+    Next i
+    s0 = S / BORDER_FT_PER_IN * k / kb
+    sc(0) = s0 / a(0)
+    sc(1) = s0 / a(1)
+    tr(0) = -s0 * b(0) / a(0) - s0 * BORDER_ORIGIN_X * kb
+    tr(1) = -s0 * b(1) / a(1) - s0 * BORDER_ORIGIN_Y * kb
+    t = Transform3dFromRowValues(sc(0), 0#, 0#, tr(0), 0#, sc(1), 0#, tr(1), 0#, 0#, 1#, 0#)
+    For Each cp In copies
+        cp.Transform t
+        cp.Rewrite
+    Next cp
+    note = "border copied from " & fn
+    wrCopyBorder = True
+    Exit Function
+Failed:
+    msg = Err.Description
+    On Error Resume Next
+    If Not df Is Nothing Then df.Close
+    For Each cp In copies
+        m.RemoveElement cp
+    Next cp
+    Err.Clear
+    note = "border copy failed (" & msg & ") - built-in border used"
+    wrCopyBorder = False
+End Function
+
+Private Sub wrGrow(lo() As Double, hi() As Double, rg As Range3d, ByVal first As Boolean)
+    If first Then
+        lo(0) = rg.Low.X: lo(1) = rg.Low.Y: hi(0) = rg.High.X: hi(1) = rg.High.Y
+    Else
+        If rg.Low.X < lo(0) Then lo(0) = rg.Low.X
+        If rg.Low.Y < lo(1) Then lo(1) = rg.Low.Y
+        If rg.High.X > hi(0) Then hi(0) = rg.High.X
+        If rg.High.Y > hi(1) Then hi(1) = rg.High.Y
+    End If
+End Sub
+
+' Python write_prims (sheet inches -> master units with factor f = S * k).
+Private Function wrSheetPrims(m As ModelReference, prims As Collection, ByVal f As Double) As Long
+    Dim pr As Variant, pts As Variant, n As Long, np As Long, i As Long, i0 As Long, cnt As Long
+    Dim v() As Point3d, sh As ShapeElement, e As Element, t As TextElement, lv As Level
+    Dim fillK As Boolean, just As MsdTextJustification, th As Double, org As Point3d, ft As String
+    For Each pr In prims
+        Select Case CStr(pr(0))
+        Case "pl"
+            pts = pr(1)
+            np = NPts(pts)
+            Set lv = wrSheetLevel(CStr(pr(4)))
+            fillK = (CStr(pr(6)) = "k")
+            If CBool(pr(5)) Then
+                If np >= 3 Then
+                    ReDim v(0 To np)
+                    For i = 0 To np - 1
+                        v(i) = Point3dFromXYZ(pts(i)(0) * f, pts(i)(1) * f, 0#)
+                    Next i
+                    v(np) = v(0)
+                    If fillK Then
+                        Set sh = CreateShapeElement1(Nothing, v, msdFillModeFilled)
+                    Else
+                        Set sh = CreateShapeElement1(Nothing, v, msdFillModeNotFilled)
+                    End If
+                    wrSheetFinish sh, lv, CLng(pr(2)), CLng(pr(3)), fillK
+                    m.AddElement sh
+                    n = n + 1
+                End If
+            Else
+                For i0 = 0 To np - 2 Step CHAIN_VERTS
+                    cnt = np - i0
+                    If cnt > CHAIN_VERTS + 1 Then cnt = CHAIN_VERTS + 1
+                    If cnt >= 2 Then
+                        ReDim v(0 To cnt - 1)
+                        For i = 0 To cnt - 1
+                            v(i) = Point3dFromXYZ(pts(i0 + i)(0) * f, pts(i0 + i)(1) * f, 0#)
+                        Next i
+                        Set e = CreateLineElement1(Nothing, v)
+                        wrSheetFinish e, lv, CLng(pr(2)), CLng(pr(3)), False
+                        m.AddElement e
+                        n = n + 1
+                    End If
+                Next i0
+            End If
+        Case "el"
+            ' Array("el", cx, cy, rx, ry, w, layer, fill)
+            Set lv = wrSheetLevel(CStr(pr(6)))
+            fillK = (CStr(pr(7)) = "k")
+            org = Point3dFromXYZ(pr(1) * f, pr(2) * f, 0#)
+            If fillK Then
+                Set e = CreateEllipseElement2(Nothing, org, pr(3) * f, pr(4) * f, Matrix3dIdentity, msdFillModeFilled)
+            Else
+                Set e = CreateEllipseElement2(Nothing, org, pr(3) * f, pr(4) * f, Matrix3dIdentity, msdFillModeNotFilled)
+            End If
+            wrSheetFinish e, lv, CLng(pr(5)), 0, fillK
+            m.AddElement e
+            n = n + 1
+        Case Else
+            ' Array("tx", x, y, s, h, rot, just, layer, font)
+            Set lv = wrSheetLevel(CStr(pr(7)))
+            ft = CStr(pr(8))
+            th = pr(4) * f
+            Select Case UCase$(CStr(pr(6)))
+                Case "LT": just = msdTextJustificationLeftTop
+                Case "LM": just = msdTextJustificationLeftCenter
+                Case "CT": just = msdTextJustificationCenterTop
+                Case "CM": just = msdTextJustificationCenterCenter
+                Case "CB": just = msdTextJustificationCenterBottom
+                Case "RT": just = msdTextJustificationRightTop
+                Case "RM": just = msdTextJustificationRightCenter
+                Case "RB": just = msdTextJustificationRightBottom
+                Case Else: just = msdTextJustificationLeftBottom
+            End Select
+            org = Point3dFromXYZ(pr(1) * f, pr(2) * f, 0#)
+            Set t = wrMakeText(CStr(pr(3)), org, Rad(CDbl(pr(5))), th, just, (ft = "b"))
+            If Not t Is Nothing Then
+                If ft = "i" Then
+                    On Error Resume Next
+                    t.TextStyle.IsItalic = True
+                    t.Origin = org
+                    Err.Clear
+                    On Error GoTo 0
+                End If
+                If ft = "b" Then wrSheetFinish t, lv, 1, 0, False Else wrSheetFinish t, lv, 0, 0, False
+                m.AddElement t
+                n = n + 1
+            End If
+        End Select
+    Next pr
+    wrSheetPrims = n
+End Function
+
+Private Function wrSheetLevel(ByVal layer As String) As Level
+    If layer = SHEET_WATER Or Len(layer) = 0 Then
+        If Len(layer) = 0 Then layer = LV_SHEET Else layer = LV_TEXT
+    End If
+    Set wrSheetLevel = wrLevel(layer)
+End Function
+
+' Python _finish: level, colour ByLevel, explicit weight / line style; "k" fills take the level colour.
+Private Sub wrSheetFinish(ByVal el As Element, lv As Level, ByVal wt As Long, ByVal style As Long, ByVal fillK As Boolean)
+    Set el.Level = lv
+    On Error Resume Next
+    el.Color = -1
+    el.LineWeight = wt
+    Set el.LineStyle = ActiveDesignFile.LineStyles(CStr(style))
+    If fillK Then
+        Dim ce As ClosedElement
+        Set ce = el
+        ce.FillColor = lv.ElementColor
+    End If
+    Err.Clear
+    On Error GoTo 0
+End Sub
+
 
 ' ==========================================================================
 '  Ground reader (Python MstnGround)

@@ -54,6 +54,14 @@ style / weight, levels taken from the attached dgnlib or created if missing):
 Item types (library "VDOT SWM Basin"): contour lines carry only their elevation; the
 WQ / design / 100-yr water surfaces and the cutoff trench carry their own values.
 
+Plan Sheet (Plan Sheet tab + "Plan Sheet..." button): a VDOT detail sheet modelled on
+the 2D detail sheets - plan, Sections A-A and B-B with WQV / design (10-yr) / 100-yr
+water surfaces, Basin Data table with the Ch. 11 check summary, legend, notes and
+scale bars - in the VDOT title block. Output is a PDF and/or a DGN sheet model in the
+active file. The DGN sheet copies the border from VDOT_Plan_Sheet_Border.dgn (kept
+beside this script, or browse to another file); a built-in border is used if the
+file is missing and is always used for the PDF.
+
 Key criteria implemented (VDOT Drainage Manual Chapter 11 unless noted):
     * Freeboard: top of embankment >= 100-yr WSEL + 1.0 ft with an emergency
       spillway (Sec. 11.6 example Step 8); +2.0 ft when there is no emergency
@@ -778,6 +786,11 @@ class GroundTIN(object):
 # ==========================================================================
 #  Design inputs (defaults = a passing example design)
 # ==========================================================================
+# Plan sheet page sizes: page (w, h) in inches; the sheet is drawn full size (35 x 23) and fitted
+SHEET_SIZES = ["Full size 35 x 23 in", "Half size 17.5 x 11.5 in", "11 x 17 in (fit to page)"]
+SHEET_PAGES = {SHEET_SIZES[0]: (35.0, 23.0), SHEET_SIZES[1]: (17.5, 11.5), SHEET_SIZES[2]: (17.0, 11.0)}
+SHEET_OUTPUTS = ["PDF + DGN sheet model", "PDF only", "DGN sheet model only"]
+
 DEFAULTS = {
     # Site
     "x0": 0.0, "y0": 0.0, "rotation": 0.0, "units": "US Survey Foot",
@@ -820,6 +833,10 @@ DEFAULTS = {
     "ct_text_h": 2.0, "ct_label_sp": 100.0, "ct_exist": True,
     # Calculation table placed in the drawing
     "tbl_text_h": 2.0, "tbl_checks": True, "tbl_storage": True,
+    # Plan sheet (VDOT detail sheet) title block / header
+    "sh_basin_no": "1", "sh_route": "", "sh_project": "", "sh_sheet_no": "",
+    "sh_pm": "", "sh_survey": "", "sh_design": "", "sh_sue": "",
+    "sh_size": SHEET_SIZES[0], "sh_output": SHEET_OUTPUTS[0], "sh_border": "",
 }
 
 CT_LABEL_MODES = ["All contours", "Major contours only", "No labels"]
@@ -832,7 +849,11 @@ LV_RISER, LV_PIPE = "HYD_SWM_RISER", "HYD_SWM_PIPE"
 LV_EMB, LV_SPILL, LV_TEXT = "HYD_SWM_EMBANKMENT", "HYD_SWM_SPILLWAY", "HYD_SWM_TEXT"
 LV_POOL, LV_WQ = "HYD_SWM_WATER_POOL", "HYD_SWM_WATER_WQ"
 LV_DES, LV_Q100 = "HYD_SWM_WATER_DESIGN", "HYD_SWM_WATER_Q100"
+LV_SHEET, LV_SHEET_GRID = "HYD_SWM_SHEET", "HYD_SWM_SHEET_GRID"
+# rgb tuple, or an int = color-table index (0 = white on black / black on white backgrounds)
 SWM_LEVELS = {
+    LV_SHEET: (0, 1, "Plan sheet border, frames, titles, data table, notes, scale bars"),
+    LV_SHEET_GRID: ((170, 170, 170), 0, "Plan sheet section grid and grid labels"),
     LV_PROP: ((150, 92, 40), 1, "Proposed SWM basin contours & tie-in slope grading"),
     LV_EXIST: ((128, 128, 128), 1, "Existing terrain DTM contours within basin footprint"),
     LV_RISER: ((190, 190, 186), 4, "Principal spillway risers, weir notches, intake boxes"),
@@ -2221,12 +2242,14 @@ class BasinDesign(object):
             ca = self._ct_ann = self._contour_annotation()
         return ca
 
-    def _contour_annotation(self):
+    def _contour_annotation(self, cts=None, mode=None, h=None, spacing=None):
+        """Break contours at label gaps. Defaults: proposed contours with the Options-tab label settings
+        (the plan sheet passes its own contours, text height and spacing)."""
         p = self.p
-        cts = self.proposed_contours()
-        mode = p["ct_label"]
-        h = max(float(p["ct_text_h"]), 0.01)
-        spacing = max(float(p["ct_label_sp"]), 5.0)
+        cts = self.proposed_contours() if cts is None else cts
+        mode = p["ct_label"] if mode is None else mode
+        h = max(float(p["ct_text_h"] if h is None else h), 0.01)
+        spacing = max(float(p["ct_label_sp"] if spacing is None else spacing), 5.0)
         iv = float(p["ct_int"])
         dec = 0 if abs(iv - round(iv)) < 1e-9 else (1 if abs(iv * 10 - round(iv * 10)) < 1e-9 else 2)
         lines, labels = [], []
@@ -2962,7 +2985,8 @@ class MstnWriter(object):
                 if spec is not None:
                     try:
                         elh = EditLevelHandle(lh)
-                        elh.SetByLevelColor(LevelDefinitionColor(self.color(spec[0]), self.dgnFile))
+                        col = spec[0] if isinstance(spec[0], int) else self.color(spec[0])
+                        elh.SetByLevelColor(LevelDefinitionColor(col, self.dgnFile))
                         elh.SetByLevelWeight(spec[1])
                         try:
                             elh.SetDescription(spec[2])
@@ -4484,6 +4508,30 @@ class MainWindow(QWidget):
         self.w[key] = cb
         return cb
 
+    def lineedit(self, key, placeholder=""):
+        le = QLineEdit(str(DEFAULTS[key]))
+        le.setPlaceholderText(placeholder)
+        self.w[key] = le
+        return le
+
+    def _border_row(self):
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        le = self.lineedit("sh_border", "%s beside the script" % SHEET_BORDER_FILE)
+        b = QPushButton("\u2026")
+        b.setFixedWidth(32)
+        b.setToolTip("Browse for the VDOT plan-sheet border DGN")
+
+        def browse():
+            fn, _ = QFileDialog.getOpenFileName(self, "VDOT plan-sheet border DGN", le.text() or "", "MicroStation DGN (*.dgn)")
+            if fn:
+                le.setText(fn)
+        b.clicked.connect(browse)
+        h.addWidget(le, 1)
+        h.addWidget(b)
+        return row
+
     def check(self, key, text):
         c = QCheckBox(text)
         c.setChecked(bool(DEFAULTS[key]))
@@ -4747,6 +4795,34 @@ class MainWindow(QWidget):
                 self.check("tbl_storage", "Include stage-storage table"),
             ]),
         ]), "Options")
+
+        tabs.addTab(self.page([
+            self.group("Sheet", [
+                ("Basin no.", self.lineedit("sh_basin_no", "1"), "Used in SWM BASIN #n DETAIL SHEET, plan and section titles"),
+                ("Sheet size", self.combo("sh_size", SHEET_SIZES), "PDF page size; the sheet is drawn full size (35\" x 23\") and fitted"),
+                ("Output", self.combo("sh_output", SHEET_OUTPUTS),
+                 "The DGN sheet model is created in the active file (MicroStation only); the PDF is written next to the file you choose"),
+                ("Border DGN", self._border_row(),
+                 "VDOT plan-sheet border copied into the DGN sheet model. Blank = %s beside the script; "
+                 "a built-in copy of the border is drawn when it is not found (always used for the PDF)" % SHEET_BORDER_FILE),
+            ]),
+            self.group("Title block", [
+                ("Route", self.lineedit("sh_route", "e.g. 81")),
+                ("Project", self.lineedit("sh_project", "e.g. 0081-095-094, C501")),
+                ("Sheet no.", self.lineedit("sh_sheet_no", "e.g. 2D(2)")),
+            ]),
+            self.group("Header", [
+                ("Project manager", self.lineedit("sh_pm")),
+                ("Surveyed by, date", self.lineedit("sh_survey")),
+                ("Design by", self.lineedit("sh_design")),
+                ("Subsurface utility by, date", self.lineedit("sh_sue")),
+            ]),
+            self.group("Contents", [QLabel(
+                "Plan (proposed + existing contours, embankment, riser, barrel, emergency spillway, outlet protection, "
+                "section cuts, north arrow, auto scale), Sections A-A and B-B with WQV / design (10-yr) / 100-yr water "
+                "surfaces and leaders, basin data table with the Ch. 11 check summary, legend, notes and scale bars. "
+                "DGN elements go on %s / %s and the HYD_SWM levels (ByLevel)." % (LV_SHEET, LV_SHEET_GRID))]),
+        ]), "Plan Sheet")
         tabs.setMinimumWidth(360)
         self._style_tabs(tabs)
         split.addWidget(tabs)
@@ -4830,6 +4906,10 @@ class MainWindow(QWidget):
         b_rep = QPushButton("Export PDF Report\u2026")
         b_rep.setToolTip("PDF with the plan, section and calculation table images plus all calculations, checks and stage-storage")
         b_rep.clicked.connect(self.export_report)
+        b_sheet = QPushButton("\u25A4  Plan Sheet\u2026")
+        b_sheet.setToolTip("VDOT SWM basin detail sheet (plan, sections A-A / B-B, data table) as a PDF and/or a DGN sheet model "
+                           "on the VDOT border - set it up on the Plan Sheet tab")
+        b_sheet.clicked.connect(self.export_plan_sheet)
         self.b_tbl = QPushButton("\u25A6  Place Calc Table")
         self.b_tbl.setToolTip("Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)")
         self.b_tbl.clicked.connect(self.place_table)
@@ -4844,7 +4924,7 @@ class MainWindow(QWidget):
         self.b_gen.setEnabled(HAVE_MSTN)
         b_close = QPushButton("Close")
         b_close.clicked.connect(self.close)
-        for b in (b_rep, self.b_tbl, self.b_undo, self.b_gen, b_close):
+        for b in (b_rep, b_sheet, self.b_tbl, self.b_undo, self.b_gen, b_close):
             ft.addWidget(b)
         ft.addWidget(QSizeGrip(self), 0, Qt.AlignBottom | Qt.AlignRight)
         root.addLayout(ft)
@@ -5700,6 +5780,63 @@ class MainWindow(QWidget):
             b.setToolTip("Nothing placed yet in this session")
         b.setEnabled(bool(self.history) and HAVE_MSTN)
 
+    def export_plan_sheet(self):
+        import os
+        d = self.design
+        if d is None:
+            return
+        v = self.values()
+        info = {k: str(v.get(k, "")).strip() for k in DEFAULTS if k.startswith("sh_")}
+        want_pdf = not v["sh_output"].startswith("DGN")
+        want_dgn = not v["sh_output"].startswith("PDF only")
+        if want_dgn and not HAVE_MSTN:
+            if not want_pdf:
+                QMessageBox.information(self, APP_TITLE, "The DGN sheet model needs MicroStation - choose a PDF output.")
+                return
+            want_dgn = False
+        fn = None
+        if want_pdf:
+            nm = "SWM_Basin_%s_Plan_Sheet.pdf" % (re.sub(r"[^\w\-]+", "_", info["sh_basin_no"] or "1"))
+            fn, _ = QFileDialog.getSaveFileName(self, "Save plan sheet PDF", nm, "PDF (*.pdf)")
+            if not fn:
+                return
+            if not fn.lower().endswith(".pdf"):
+                fn += ".pdf"
+        self.status.setText("Building plan sheet\u2026")
+        QApplication.processEvents()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        msgs = []
+        try:
+            sb, bd, meta = build_plan_sheet(d, info)
+            out = None
+            if want_pdf:
+                ok, out = write_plan_sheet_pdf(bd.prims + sb.prims, fn, v["sh_size"])
+                msgs.append(("PDF saved: %s" if ok else "no PDF printer (Edge / Chrome) - HTML saved: %s") % out)
+            if want_dgn:
+                name, n, note = write_plan_sheet_dgn(sb, bd, meta, v, v["units"])
+                msgs.append("sheet model '%s' (%d elements, 1\" = %d', %s)" % (name, n, meta["S"], note))
+                try:
+                    PyCadInputQueue.SendKeyin('MODEL ACTIVE "%s"' % name)
+                    PyCadInputQueue.SendKeyin("FIT VIEW EXTENDED")
+                except Exception:
+                    pass
+        except Exception as ex:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, APP_TITLE, "Plan sheet failed:\n%s" % ex)
+            self.status.setText("Plan sheet failed: %s" % ex)
+            return
+        QApplication.restoreOverrideCursor()
+        txt = "Plan sheet: " + "; ".join(msgs)
+        if want_dgn:
+            txt += "  - switch back to the 3D model before generating again."
+        self.status.setText(txt)
+        self.status.setToolTip(txt)
+        if want_pdf and out:
+            try:
+                os.startfile(out)
+            except Exception:
+                pass
+
     def export_report(self):
         d = self.design
         if d is None:
@@ -5801,6 +5938,1258 @@ def write_pdf_report(d, pdf_path):
         return False, alt
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+# ==========================================================================
+#  Plan sheet - VDOT "SWM BASIN #n DETAIL SHEET": plan, sections A-A / B-B,
+#  basin data table, notes and scale bars on the VDOT 35" x 23" border.
+#  Everything is built once as primitives in full-size sheet inches
+#  (origin = lower-left of the plot shape) and written to SVG -> PDF and/or
+#  to a DGN sheet model (border copied from the VDOT border DGN).
+# ==========================================================================
+SHEET_W, SHEET_H = 35.0, 23.0
+SHEET_BORDER_FILE = "VDOT_Plan_Sheet_Border.dgn"
+BORDER_ORIGIN_FT = (237732.0472, 6070.195)      # plot-shape lower-left in the border DGN (drawn at 1" = 100')
+BORDER_FT_PER_IN = 100.0
+PLAN_SCALES = [10, 20, 25, 30, 40, 50, 60, 100, 150, 200, 300, 400, 500]
+SECT_SCALES = [5, 10, 20, 25, 30, 40, 50, 60, 100, 150, 200, 300, 400, 500]
+VERT_SCALES = [1, 2, 5, 10, 20, 50]
+SHEET_WATER = "WATER"                           # pseudo layer: blue in the PDF, HYD_SWM_TEXT in the DGN
+SHEET_SVG_COL = {LV_EXIST: "#7a7a7a", LV_SHEET_GRID: "#c4c4c4", SHEET_WATER: "#1f5fbf"}
+SHEET_DASH = {1: "0.02 0.04", 2: "0.12 0.06", 3: "0.25 0.08", 4: "0.15 0.05 0.02 0.05"}
+SHEET_NOTES = [
+    "THE CONTRACTOR SHALL PROVIDE 'AS-BUILT' DRAWINGS OF ALL STORMWATER MANAGEMENT FACILITIES. THE 'AS-BUILT' DRAWINGS SHALL SHOW "
+    "THE ACTUAL FINISHED GROUND CONTOURS, OUTLET STRUCTURE DIMENSIONS AND ELEVATIONS, ETC. AS THEY EXIST AT THE COMPLETION OF THE "
+    "PROJECT. THESE DRAWINGS SHALL BE SIGNED AND SEALED BY THE LICENSED PROFESSIONAL ENGINEER OR LAND SURVEYOR REGISTERED IN THE "
+    "STATE OF VIRGINIA. ALL COSTS SHALL BE INCLUDED UNDER CONSTRUCTION SURVEYING.",
+    "RISER, BARREL, ANTI-SEEP COLLARS / SEEPAGE CONTROL AND CONCRETE CRADLE PER VDOT ROAD AND BRIDGE STANDARDS SWM-1 / SWM-DR. "
+    "BARREL SHALL BE REINFORCED CONCRETE PIPE WITH RUBBER GASKET JOINTS.",
+    "EMBANKMENT SIDE SLOPES 3:1 OR FLATTER UNLESS APPROVED BY THE GEOTECHNICAL ENGINEER. ELEVATIONS ARE FROM THE VDOT SWM BASIN "
+    "GENERATOR (CONCEPT LEVEL); FINAL DESIGN REQUIRES ROUTING, SEEPAGE AND SLOPE STABILITY ANALYSES.",
+]
+
+
+def _nice_at_least(v, seq=(1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)):
+    for s in seq:
+        if s >= v - 1e-9:
+            return s
+    return seq[-1]
+
+
+def text_box(s, h):
+    """Approximate (width, height) in inches of (multi-line) sheet text."""
+    lines = str(s).split("\n")
+    return max(len(t) for t in lines) * 0.9 * h, (len(lines) - 1) * 1.55 * h + h
+
+
+def clip_polyline_rect(pts, x0, y0, x1, y1):
+    """Clip a 2D polyline to a rectangle; returns the visible pieces."""
+    out, cur = [], []
+    for i in range(1, len(pts)):
+        (ax, ay), (bx, by) = pts[i - 1][:2], pts[i][:2]
+        dx, dy = bx - ax, by - ay
+        t0, t1, ok = 0.0, 1.0, True
+        for pp, qq in ((-dx, ax - x0), (dx, x1 - ax), (-dy, ay - y0), (dy, y1 - ay)):
+            if abs(pp) < 1e-12:
+                if qq < 0:
+                    ok = False
+                    break
+            else:
+                t = qq / pp
+                if pp < 0:
+                    t0 = max(t0, t)
+                else:
+                    t1 = min(t1, t)
+        if not ok or t0 > t1:
+            if len(cur) >= 2:
+                out.append(cur)
+            cur = []
+            continue
+        a = (ax + t0 * dx, ay + t0 * dy)
+        b = (ax + t1 * dx, ay + t1 * dy)
+        if cur and math.hypot(cur[-1][0] - a[0], cur[-1][1] - a[1]) < 1e-9:
+            cur.append(b)
+        else:
+            if len(cur) >= 2:
+                out.append(cur)
+            cur = [a, b]
+        if t1 < 1.0:
+            out.append(cur)
+            cur = []
+    if len(cur) >= 2:
+        out.append(cur)
+    return out
+
+
+class SheetBuilder(object):
+    """Sheet primitives in full-size inches:
+    ("pl", pts, weight, style, layer, closed, fill)  fill None / "k" black / "w" white / "g" grey
+    ("tx", x, y, text, h, rot_deg, just, layer, font) just = LT..RB, font "i" italic / "n" normal / "b" bold
+    ("el", cx, cy, rx, ry, weight, layer, fill)"""
+
+    def __init__(self):
+        self.prims = []
+        self.boxes = []          # occupied text boxes for leader placement (x0, y0, x1, y1)
+
+    def pl(self, pts, w=1, style=0, layer=LV_SHEET, closed=False, fill=None):
+        pts = [(float(q[0]), float(q[1])) for q in pts]
+        if len(pts) >= 2:
+            self.prims.append(("pl", pts, w, style, layer, closed, fill))
+
+    def line(self, x0, y0, x1, y1, w=1, style=0, layer=LV_SHEET):
+        self.pl([(x0, y0), (x1, y1)], w, style, layer)
+
+    def rect(self, x0, y0, x1, y1, w=1, style=0, layer=LV_SHEET, fill=None):
+        self.pl([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], w, style, layer, True, fill)
+
+    def tx(self, x, y, s, h, rot=0.0, just="LB", layer=LV_SHEET, font="i", occupy=True):
+        lines = str(s).split("\n")
+        n, dy = len(lines), 1.55 * h
+        v = just[1]
+        if v == "T":
+            offs = [-i * dy for i in range(n)]
+        elif v == "B":
+            offs = [(n - 1 - i) * dy for i in range(n)]
+        else:
+            offs = [((n - 1) / 2.0 - i) * dy for i in range(n)]
+        a = math.radians(rot)
+        nx, ny = -math.sin(a), math.cos(a)
+        for ln, o in zip(lines, offs):
+            if ln.strip():
+                self.prims.append(("tx", x + nx * o, y + ny * o, ln, h, rot, just, layer, font))
+        if occupy and abs(rot) < 1e-6:
+            self.boxes.append(self.box_of(x, y, s, h, just))
+
+    @staticmethod
+    def box_of(x, y, s, h, just):
+        w, hh = text_box(s, h)
+        x0 = x if just[0] == "L" else (x - w if just[0] == "R" else x - w / 2)
+        y0 = y - hh if just[1] == "T" else (y if just[1] == "B" else y - hh / 2)
+        return (x0, y0, x0 + w, y0 + hh)
+
+    def el(self, cx, cy, rx, ry, w=1, layer=LV_SHEET, fill=None):
+        self.prims.append(("el", float(cx), float(cy), float(rx), float(ry), w, layer, fill))
+
+    def arrow(self, tip, frm, size=0.09, layer=LV_SHEET):
+        dx, dy = tip[0] - frm[0], tip[1] - frm[1]
+        L = math.hypot(dx, dy)
+        if L < 1e-9:
+            return
+        ux, uy = dx / L, dy / L
+        bx, by = tip[0] - ux * size, tip[1] - uy * size
+        hw = size * 0.3
+        self.pl([tip, (bx - uy * hw, by + ux * hw), (bx + uy * hw, by - ux * hw)], 0, 0, layer, True, "k")
+
+    def leader(self, target, tpos, text, h=0.08, just="LM", layer=LV_SHEET):
+        self.tx(tpos[0], tpos[1], text, h, 0.0, just, layer)
+        w, hh = text_box(text, h)
+        if just[0] == "L":
+            s = (tpos[0] - 0.05, tpos[1])
+        elif just[0] == "R":
+            s = (tpos[0] + 0.05, tpos[1])
+        else:
+            s = (tpos[0], tpos[1] - hh / 2 - 0.04) if target[1] < tpos[1] else (tpos[0], tpos[1] + hh / 2 + 0.04)
+        if math.hypot(target[0] - s[0], target[1] - s[1]) > 0.12:
+            self.pl([s, target], 1, 0, layer)
+            self.arrow(target, s, 0.08, layer)
+
+    def place_leader(self, target, text, region, h=0.08, layer=LV_SHEET, avoid=(), pts=(), step=0.1, maxd=4.0):
+        """Put a leader label at the free spot (no overlap with placed text, avoid boxes or obstacle points)
+        nearest the target inside region (x0, y0, x1, y1)."""
+        w, hh = text_box(text, h)
+        rx0, ry0, rx1, ry1 = region
+        obst = list(self.boxes) + list(avoid)
+        best = None
+        tx_, ty_ = target
+        pad = 0.04
+        ny = int((ry1 - ry0) / step) + 1
+        nx = int((rx1 - rx0) / step) + 1
+        for j in range(ny):
+            ay = ry0 + j * step
+            if ay - hh / 2 < ry0 or ay + hh / 2 > ry1:
+                continue
+            for i in range(nx):
+                ax = rx0 + i * step
+                for just in ("LM", "RM"):
+                    if just == "LM":
+                        bx0, bx1 = ax, ax + w
+                        if tx_ > ax + 0.1:
+                            continue
+                    else:
+                        bx0, bx1 = ax - w, ax
+                        if tx_ < ax - 0.1:
+                            continue
+                    if bx0 < rx0 or bx1 > rx1:
+                        continue
+                    dist = math.hypot(tx_ - ax, ty_ - ay)
+                    if dist < 0.25 or dist > maxd or (best is not None and dist >= best[0]):
+                        continue
+                    by0, by1 = ay - hh / 2, ay + hh / 2
+                    hit = False
+                    for (ox0, oy0, ox1, oy1) in obst:
+                        if bx0 - pad < ox1 and bx1 + pad > ox0 and by0 - pad < oy1 and by1 + pad > oy0:
+                            hit = True
+                            break
+                    if not hit:
+                        for (px, py) in pts:
+                            if bx0 - pad < px < bx1 + pad and by0 - pad < py < by1 + pad:
+                                hit = True
+                                break
+                    if not hit:
+                        best = (dist, ax, ay, just)
+        if best is None:
+            if maxd < 40.0:
+                return self.place_leader(target, text, region, h, layer, avoid, pts, step, 40.0)
+            ax, ay, just = min(rx1 - w, max(rx0, tx_ + 0.3)), min(ry1 - hh / 2, ty_ + 0.4), "LM"
+        else:
+            _, ax, ay, just = best
+        self.leader(target, (ax, ay), text, h, just, layer)
+
+    def hatch(self, poly, angle=45.0, spacing=0.07, w=0, layer=LV_SHEET):
+        """Parallel hatch lines clipped to a polygon (sheet inches)."""
+        if len(poly) < 3:
+            return
+        a = math.radians(angle)
+        c, s = math.cos(a), math.sin(a)
+        rp = [(x * c + y * s, -x * s + y * c) for (x, y) in poly]     # rotate so the hatch is horizontal
+        vs = [q[1] for q in rp]
+        v = math.floor(min(vs) / spacing) * spacing + spacing / 2
+        n = len(rp)
+        while v < max(vs):
+            xs = []
+            for i in range(n):
+                (x1, y1), (x2, y2) = rp[i], rp[(i + 1) % n]
+                if (y1 > v) != (y2 > v):
+                    xs.append(x1 + (v - y1) / (y2 - y1) * (x2 - x1))
+            xs.sort()
+            for k in range(0, len(xs) - 1, 2):
+                u0, u1 = xs[k], xs[k + 1]
+                if u1 - u0 > 1e-4:
+                    self.line(u0 * c - v * s, u0 * s + v * c, u1 * c - v * s, u1 * s + v * c, w, 0, layer)
+            v += spacing
+
+    def dots(self, poly, spacing=0.08, r=0.018, layer=LV_SHEET, limit=500):
+        """Riprap symbol: staggered small circles inside a polygon."""
+        if len(poly) < 3:
+            return
+        xs, ys = [q[0] for q in poly], [q[1] for q in poly]
+        n, j = 0, 0
+        y = min(ys) + spacing / 2
+        while y < max(ys) and n < limit:
+            x = min(xs) + spacing / 2 + (spacing / 2 if j % 2 else 0.0)
+            while x < max(xs) and n < limit:
+                if point_in_poly(x, y, poly):
+                    self.el(x, y, r, r, 0, layer)
+                    n += 1
+                x += spacing
+            y += spacing * 0.87
+            j += 1
+
+
+def sheet_border_builtin(sb):
+    """VDOT plan-sheet border / title block (transcribed from the VDOT border cell)."""
+    sb.rect(1.98, 1.08, 33.98, 21.93, 7)
+    for (y, xa, xb) in ((20.43, 28.08, 33.98), (21.53, 29.28, 33.98), (21.73, 28.08, 29.28), (21.73, 29.98, 33.28)):
+        sb.line(xa, y, xb, y, 3)
+    for x in (28.08, 29.28, 29.98, 33.28):
+        sb.line(x, 20.43, x, 21.93, 3)
+    sb.line(30.58, 20.43, 30.58, 21.73, 3)
+    for (s, x, y) in (("REVISED", 28.69, 21.83), ("STATE", 29.64, 21.73), ("STATE", 31.64, 21.83), ("ROUTE", 30.28, 21.63),
+                      ("PROJECT", 31.94, 21.63), ("SHEET NO.", 33.67, 21.73)):
+        sb.tx(x, y, s, 0.085, 0, "CM", font="n", occupy=False)
+    sb.tx(29.63, 20.98, "VA.", 0.16, 0, "CM", font="n", occupy=False)
+    for i, s in enumerate(("DESIGN FEATURES RELATING TO CONSTRUCTION", "OR TO REGULATION AND CONTROL OF TRAFFIC",
+                           "MAY BE SUBJECT TO CHANGE AS DEEMED", "NECESSARY BY THE DEPARTMENT")):
+        sb.tx(28.19, (20.33, 20.15, 19.96, 19.77)[i], s, 0.095, 0, "LT", font="n", occupy=False)
+    for (s, y, xd, yd) in (("PROJECT MANAGER", 21.79, 3.51, 21.73), ("SURVEYED BY, DATE", 21.60, 3.64, 21.55),
+                           ("DESIGN BY", 21.41, 2.92, 21.35), ("SUBSURFACE UTILITY BY, DATE", 21.21, 4.46, 21.16)):
+        sb.tx(2.08, y, s, 0.096, 0, "LM", font="n", occupy=False)
+        sb.line(xd, yd, 7.34, yd, 1, 2)
+    sb.line(28.48, 1.73, 33.98, 1.73, 1)
+    for x in (28.48, 30.97, 32.98):
+        sb.line(x, 1.08, x, 1.73, 1)
+    sb.tx(31.96, 1.63, "PROJECT", 0.085, 0, "CM", font="n", occupy=False)
+    sb.tx(33.52, 1.63, "SHEET NO.", 0.085, 0, "CM", font="n", occupy=False)
+    for (xa, xb) in ((23.83, 25.95), (25.95, 28.08)):
+        sb.rect(xa, 18.81, xb, 21.93, 2)
+        sb.line(xa, 19.31, xb, 19.31, 2)
+        sb.line(xa, 19.81, xb, 19.81, 2)
+        for (s, y) in (("VDOT (Division) or Co. Name", 19.15), ("(Location), Virginia", 19.0), ("(TECHNICAL DISCIPLINE)", 18.85)):
+            sb.tx((xa + xb) / 2, y, s, 0.08, 0, "CM", font="n", occupy=False)
+
+
+def _grade_sampler(d):
+    """z(x, y) of the finished-grade surface (max over overlapping faces) or None outside it."""
+    tris = []
+    for f in d.grade_faces():
+        for k in range(1, len(f) - 1):
+            a, b, c = f[0], f[k], f[k + 1]
+            ar = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+            if abs(ar) > 1e-9:
+                tris.append((a, b, c, ar))
+    cell = 10.0
+    grid = {}
+    for ti, (a, b, c, ar) in enumerate(tris):
+        for i in range(int(math.floor(min(a[0], b[0], c[0]) / cell)), int(math.floor(max(a[0], b[0], c[0]) / cell)) + 1):
+            for j in range(int(math.floor(min(a[1], b[1], c[1]) / cell)), int(math.floor(max(a[1], b[1], c[1]) / cell)) + 1):
+                grid.setdefault((i, j), []).append(ti)
+
+    def gz(x, y):
+        best = None
+        for ti in grid.get((int(math.floor(x / cell)), int(math.floor(y / cell))), ()):
+            a, b, c, ar = tris[ti]
+            w1 = ((b[0] - x) * (c[1] - y) - (c[0] - x) * (b[1] - y)) / ar
+            w2 = ((c[0] - x) * (a[1] - y) - (a[0] - x) * (c[1] - y)) / ar
+            w3 = 1.0 - w1 - w2
+            if w1 >= -1e-7 and w2 >= -1e-7 and w3 >= -1e-7:
+                z = w1 * a[2] + w2 * b[2] + w3 * c[2]
+                best = z if best is None else max(best, z)
+        return best
+    return gz
+
+
+def _eg_z(d, x, y):
+    """Existing ground at local x, y; None outside the contour TIN."""
+    if d.tin is not None and d.tin.find(*d.to_world(x, y)) < 0:
+        return None
+    return d.zg(x, y)
+
+
+def _wet_span(prof, z, c0=0.0):
+    """Walk outward from c0 along a sampled profile [(u, z)] until it rises above z."""
+    pts = sorted(q for q in prof if q[1] is not None)
+    if len(pts) < 2:
+        return None, None
+    i0 = min(range(len(pts)), key=lambda i: abs(pts[i][0] - c0))
+    if pts[i0][1] >= z:
+        return None, None
+    lo = hi = None
+    for i in range(i0, 0, -1):
+        if pts[i - 1][1] >= z:
+            (xa, za), (xb, zb) = pts[i - 1], pts[i]
+            lo = xb if za == zb else xa + (z - za) / (zb - za) * (xb - xa)
+            break
+    for i in range(i0, len(pts) - 1):
+        if pts[i + 1][1] >= z:
+            (xa, za), (xb, zb) = pts[i], pts[i + 1]
+            hi = xa if za == zb else xa + (z - za) / (zb - za) * (xb - xa)
+            break
+    return lo, hi
+
+
+def _runs(samples):
+    """Split [(u, z or None)] into continuous runs of defined values."""
+    out, cur = [], []
+    for u, z in samples:
+        if z is None:
+            if len(cur) >= 2:
+                out.append(cur)
+            cur = []
+        else:
+            cur.append((u, z))
+    if len(cur) >= 2:
+        out.append(cur)
+    return out
+
+
+def sheet_info_defaults(p):
+    return {k: str(p.get(k, DEFAULTS.get(k, ""))).strip() for k in DEFAULTS if k.startswith("sh_")}
+
+
+def build_plan_sheet(d, info=None):
+    """Build the detail sheet. Returns (content SheetBuilder, built-in border SheetBuilder, meta)."""
+    p, r = d.p, d.r
+    info = info or sheet_info_defaults(p)
+    n = info.get("sh_basin_no") or "1"
+    sb = SheetBuilder()
+    bd = SheetBuilder()
+    sheet_border_builtin(bd)
+    stages = [("100-YR", p["z_100"]), ("DESIGN (10-YR)", p["z_des"]), ("WQV", p["z_wq"])]
+    riser_std = "SWM-DR" if d.circ else "SWM-1"
+    lo, wo = r["riser_outer"]
+    La = (r.get("apron_L") or max(1.8 * max(r["Qp"], 1.0) / d.D ** 1.5 + 7.0 * d.D, 10.0)) if p["apron"] else 0.0
+    gz = _grade_sampler(d)
+
+    # ---------------- title, header and title-block values
+    sb.tx(15.6, 21.45, "SWM  BASIN  #%s  DETAIL  SHEET" % n, 0.3, 0, "CM", font="n")
+    for key, xd, yd in (("sh_pm", 3.51, 21.73), ("sh_survey", 3.64, 21.55), ("sh_design", 2.92, 21.35), ("sh_sue", 4.46, 21.16)):
+        if info.get(key):
+            sb.tx(xd + 0.1, yd + 0.025, info[key], 0.09, 0, "LB", font="n")
+    if info.get("sh_route"):
+        sb.tx(30.28, 20.98, info["sh_route"], 0.14, 0, "CM", font="n")
+    prj = info.get("sh_project", "")
+    if prj:
+        if len(prj) > 16 and ", " in prj:
+            a, b = prj.split(", ", 1)
+            prj2 = a + ",\n" + b
+        else:
+            prj2 = prj
+        sb.tx(33.15, 20.98, prj2, 0.14, 0, "RM", font="n")
+        sb.tx(31.97, 1.38, prj.split(", ")[0], 0.14, 0, "CM", font="n")
+    if info.get("sh_sheet_no"):
+        sb.tx(33.63, 20.98, info["sh_sheet_no"], 0.14, 0, "CM", font="n")
+        sb.tx(33.48, 1.38, info["sh_sheet_no"], 0.14, 0, "CM", font="n")
+
+    # ---------------- section scales first (the plan frame takes the space the sections leave)
+    toe2 = [(q[0], q[1]) for q in d.toe]
+    XB = -0.2 * p["L"]
+    if d.es_geom:                                   # keep B-B out of the emergency spillway cut
+        c, de, ne, B, mm = d.es_geom
+        xs_es = [c[0] + de[0] * sl * B / 2 + ne[0] * sn * 30.0 for sl in (-1, 1) for sn in (-1, 1)]
+        lo_es, hi_es = min(xs_es) - 8.0, max(xs_es) + 8.0
+        for f_ in (-0.2, 0.0, -0.35, 0.15, -0.1, 0.25, -0.3):
+            xb_ = f_ * p["L"]
+            if not (lo_es <= xb_ <= hi_es) and abs(xb_ - d.riser_x) > 15.0:
+                XB = xb_
+                break
+    xmin_t, xmax_t = min(q[0] for q in toe2), max(q[0] for q in toe2)
+    ymin_t, ymax_t = min(q[1] for q in toe2), max(q[1] for q in toe2)
+    sx0, sx1 = xmin_t - 10.0, max(xmax_t, d.x_end + La) + 10.0
+    sy0, sy1 = ymin_t - 10.0, ymax_t + 10.0
+    span = (sx1 - sx0) + (sy1 - sy0)
+    H = SECT_SCALES[-1]
+    for h_ in SECT_SCALES:
+        if span / h_ <= 26.4:
+            H = h_
+            break
+    dsA = max((sx1 - sx0) / 700.0, 0.25)
+    dsB = max((sy1 - sy0) / 500.0, 0.25)
+    nA = int((sx1 - sx0) / dsA) + 1
+    nB = int((sy1 - sy0) / dsB) + 1
+    gA = [(sx0 + i * dsA, gz(sx0 + i * dsA, 0.0)) for i in range(nA)]
+    eA = [(sx0 + i * dsA, _eg_z(d, sx0 + i * dsA, 0.0)) for i in range(nA)]
+    gB = [(sy0 + i * dsB, gz(XB, sy0 + i * dsB)) for i in range(nB)]
+    eB = [(sy0 + i * dsB, _eg_z(d, XB, sy0 + i * dsB)) for i in range(nB)]
+    zvals = [z for (_, z) in gA + eA + gB + eB if z is not None]
+    z_low = min(zvals + [d.inv_out - (p["apron_t"] if La > 0 else 0.0) - d.tw - p["cradle_base"], p["inv_in"] - p["base_t"]])
+    z_high = max(zvals + [d.z_top, p["z_riser"] + (d.rack["C"] / 12.0 + 0.5 if (d.rack and p["trash_rack"]) else 0.5)])
+    zlo = math.floor((z_low - 2.0) / 5.0) * 5.0
+    zhi = math.ceil((z_high + 2.0) / 5.0) * 5.0
+    V = VERT_SCALES[-1]
+    for v_ in VERT_SCALES:
+        if (zhi - zlo) / v_ <= 4.6:
+            V = v_
+            break
+    if V > H:
+        H = V
+    AX0 = 4.15
+    AY0 = 3.1
+    AW, AH = (sx1 - sx0) / H, (zhi - zlo) / V
+    BX0 = AX0 + AW + 1.05
+    BW = (sy1 - sy0) / H
+
+
+    # ---------------- plan view: scale and window
+    FX0, FY0, FX1, FY1 = 2.4, min(9.0, AY0 + AH + 1.55), 20.9, 20.8
+    PW, PH = FX1 - FX0, FY1 - FY0
+    xs = [q[0] for q in d.toe] + [d.x_end + La]
+    ys = [q[1] for q in d.toe]
+    sp_poly = None
+    if d.es_geom:
+        c, de, ne, B, mm = d.es_geom
+        ww = p["top_w"] / 2.0 + 12.0
+        sp_poly = [(c[0] + de[0] * sl * B / 2 + ne[0] * sn * ww, c[1] + de[1] * sl * B / 2 + ne[1] * sn * ww)
+                   for (sl, sn) in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        xs += [q[0] for q in sp_poly]
+        ys += [q[1] for q in sp_poly]
+    bx0, bx1, by0, by1 = min(xs), max(xs), min(ys), max(ys)
+    S = PLAN_SCALES[-1]
+    for s_ in PLAN_SCALES:
+        if (bx1 - bx0) / s_ <= PW - 3.6 and (by1 - by0) / s_ <= PH - 2.8:
+            S = s_
+            break
+    cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+    pcx, pcy = (FX0 + FX1) / 2.0, (FY0 + FY1) / 2.0 + 0.1
+
+    def M(x, y):
+        return (pcx + (x - cx) / S, pcy + (y - cy) / S)
+    wx0, wx1 = cx - (pcx - FX0) * S, cx + (FX1 - pcx) * S
+    wy0, wy1 = cy - (pcy - FY0) * S, cy + (FY1 - pcy) * S
+
+    def plan_pl(pts, w=1, style=0, layer=LV_SHEET, closed=False, fill=None):
+        pts2 = [M(q[0], q[1]) for q in pts]
+        if closed:
+            pts2 = pts2 + [pts2[0]]
+        for piece in clip_polyline_rect(pts2, FX0, FY0, FX1, FY1):
+            sb.pl(piece, w, style, layer)
+        if fill is not None and closed:
+            sb.pl(pts2[:-1], 0, 0, layer, True, fill)
+
+    sb.rect(FX0, FY0, FX1, FY1, 1)
+    iv = max(float(p["ct_int"]), 0.01)
+    maj_n = max(int(p["ct_major"]), 1)
+
+    # existing contours over the plan window (masked inside the grading limits / outside the TIN)
+    step = max(1.0, 0.12 * S)
+    nx, ny = int(math.ceil((wx1 - wx0) / step)) + 1, int(math.ceil((wy1 - wy0) / step)) + 1
+    gxs = [wx0 + i * step for i in range(nx + 1)]
+    gys = [wy0 + j * step for j in range(ny + 1)]
+    zz = {}
+
+    def G(i, j):
+        if (i, j) not in zz:
+            z = _eg_z(d, gxs[i], gys[j])
+            zz[(i, j)] = None if z is None else (gxs[i], gys[j], z)
+        return zz[(i, j)]
+    etris = []
+    tbx = (min(q[0] for q in toe2), max(q[0] for q in toe2), min(q[1] for q in toe2), max(q[1] for q in toe2))
+    for i in range(nx):
+        for j in range(ny):
+            mx_, my_ = gxs[i] + step / 2, gys[j] + step / 2
+            if tbx[0] <= mx_ <= tbx[1] and tbx[2] <= my_ <= tbx[3] and point_in_poly(mx_, my_, toe2):
+                continue
+            a, b, c_, e = G(i, j), G(i + 1, j), G(i + 1, j + 1), G(i, j + 1)
+            if a is None or b is None or c_ is None or e is None:
+                continue
+            etris.append((a, b, c_))
+            etris.append((a, c_, e))
+    eiv = iv
+    if etris:
+        zs_ = [q[2] for t in etris for q in t]
+        rng = max(zs_) - min(zs_)
+        for cand in sorted(set([iv] + [v for v in (1, 2, 5, 10, 20, 50, 100) if v >= iv])):
+            if rng / cand <= 120:
+                eiv = cand
+                break
+        ects = d._slice_tris(etris, eiv, eiv * maj_n)
+        elines, elabels = d._contour_annotation(ects, "Major contours only", 0.07 * S, 6.0 * S)
+        for (z, major, pl) in elines:
+            plan_pl(pl, 2 if major else 1, 2, LV_EXIST)
+        for (x, y, z, ang, t, major) in elabels:
+            X, Y = M(x, y)
+            if FX0 + 0.2 < X < FX1 - 0.2 and FY0 + 0.15 < Y < FY1 - 0.15:
+                sb.tx(X, Y, t, 0.07, ang, "CM", LV_EXIST, occupy=False)
+
+    # proposed contours
+    mode = p["ct_label"] if not p["ct_label"].startswith("No") else "Major contours only"
+    plines, plabels = d._contour_annotation(d.proposed_contours(), mode, 0.075 * S, 5.0 * S)
+    for (z, major, pl) in plines:
+        plan_pl(pl, 2 if major else 1, 0, LV_PROP)
+    for (x, y, z, ang, t, major) in plabels:
+        X, Y = M(x, y)
+        sb.tx(X, Y, t, 0.075, ang, "CM", LV_PROP, occupy=False)
+
+    # grading limits, embankment crest
+    plan_pl(d.toe, 1, 3, LV_PROP, True)
+    plan_pl(d.crest_out, 3, 0, LV_EMB, True)
+    plan_pl(d.R_top_in, 3, 0, LV_EMB, True)
+
+    # forebay berm
+    fb = None
+    if p["forebay"] and "fb_x" in r:
+        xf = r["fb_x"]
+        yy = []
+        R0 = d.R0
+        for i in range(len(R0)):
+            (x1_, y1_), (x2_, y2_) = R0[i][:2], R0[(i + 1) % len(R0)][:2]
+            if (x1_ > xf) != (x2_ > xf):
+                yy.append(y1_ + (xf - x1_) / (x2_ - x1_) * (y2_ - y1_))
+        if len(yy) >= 2:
+            plan_pl([(xf, min(yy)), (xf, max(yy))], 5, 0, LV_EMB)
+            fb = (xf, max(yy) * 0.5)
+
+    # emergency spillway (hatched control section)
+    if sp_poly:
+        sp2 = [M(*q) for q in sp_poly]
+        sb.pl(sp2, 2, 0, LV_SPILL, True)
+        sb.hatch(sp2, 45.0, 0.07, 0, LV_SPILL)
+
+    # riser, barrel, outlet apron
+    if d.circ:
+        X, Y = M(d.riser_x, 0.0)
+        sb.el(X, Y, lo / 2 / S, lo / 2 / S, 2, LV_RISER, "g")
+    else:
+        plan_pl([(d.riser_x - lo / 2, -wo / 2), (d.riser_x + lo / 2, -wo / 2), (d.riser_x + lo / 2, wo / 2),
+                 (d.riser_x - lo / 2, wo / 2)], 2, 0, LV_RISER, True, "g")
+    xr1 = d.riser_x + lo / 2
+    plan_pl([(xr1, -d.OD / 2), (d.x_end, -d.OD / 2), (d.x_end, d.OD / 2), (xr1, d.OD / 2)], 3, 0, LV_PIPE, True)
+    ap_pts = []
+    if La > 0:
+        w1, w2 = 3.0 * d.D, 3.0 * d.D + La
+        ap = [(d.x_end, -w1 / 2), (d.x_end + La, -w2 / 2), (d.x_end + La, w2 / 2), (d.x_end, w1 / 2)]
+        ap2 = [M(*q) for q in ap]
+        sb.pl(ap2, 1, 0, LV_SPILL, True)
+        sb.dots(ap2, 0.07, 0.016, LV_SPILL)
+        xs_, ys_ = [q[0] for q in ap2], [q[1] for q in ap2]
+        nx_, ny_ = int((max(xs_) - min(xs_)) / 0.08) + 1, int((max(ys_) - min(ys_)) / 0.08) + 1
+        ap_pts = [(min(xs_) + i * 0.08, min(ys_) + j * 0.08) for i in range(nx_) for j in range(ny_)
+                  if point_in_poly(min(xs_) + i * 0.08, min(ys_) + j * 0.08, ap2)]
+
+    sb.tx(*M(0.0, 0.0), s="BTM ELEV.\n=%.2f" % p["z_bot"], h=0.1, just="CM", layer=LV_TEXT)
+
+    # north arrow (local north = (sin rot, cos rot) in the basin frame)
+    rot = math.radians(p["rotation"])
+    nv = (math.sin(rot), math.cos(rot))
+    pv = (nv[1], -nv[0])
+    ncx, ncy = 22.35, 19.55
+    tip = (ncx + nv[0] * 0.75, ncy + nv[1] * 0.75)
+    base = (ncx - nv[0] * 0.55, ncy - nv[1] * 0.55)
+    notch = (ncx - nv[0] * 0.25, ncy - nv[1] * 0.25)
+    sb.pl([tip, (base[0] + pv[0] * 0.24, base[1] + pv[1] * 0.24), notch], 1, 0, LV_SHEET, True, "k")
+    sb.pl([tip, (base[0] - pv[0] * 0.24, base[1] - pv[1] * 0.24), notch], 1, 0, LV_SHEET, True)
+    sb.tx(ncx + nv[0] * 1.0, ncy + nv[1] * 1.0, "N", 0.22, 0, "CM", font="b")
+
+    # section cut lines
+    tsx = [M(*q)[0] for q in toe2]
+    tsy = [M(*q)[1] for q in toe2]
+    txa, txb, tya, tyb = min(tsx), max(tsx), min(tsy), max(tsy)
+    tb_box = (txa, tya, txb, tyb)
+    ea = M(min(xs) - 15.0, 0.0)
+    eb = M(max(xs) + 15.0, 0.0)
+    ea = (max(ea[0], FX0 + 0.35), ea[1])
+    eb = (min(eb[0], FX1 - 0.35), eb[1])
+    fa = M(XB, by0 - 15.0)
+    fb_ = M(XB, by1 + 15.0)
+    fa = (fa[0], max(fa[1], FY0 + 0.35))
+    fb_ = (fb_[0], min(fb_[1], FY1 - 0.35))
+    for (a0, a1, lab, dv) in ((ea, eb, "A", (0.0, 1.0)), (fa, fb_, "B", (-1.0, 0.0))):
+        sb.pl([a0, a1], 2, 4, LV_SHEET)
+        for e in (a0, a1):
+            t_ = (e[0] + dv[0] * 0.28, e[1] + dv[1] * 0.28)
+            sb.line(e[0], e[1], t_[0], t_[1], 2)
+            sb.arrow(t_, e, 0.1)
+            sb.tx(e[0] + dv[0] * 0.43, e[1] + dv[1] * 0.43, lab, 0.16, 0, "CM", font="b")
+
+    # plan title + scale bar
+    sb.tx(pcx, FY0 - 0.28, "SWM BASIN #%s PLAN" % n, 0.16, 0, "CM", font="n")
+    _scale_bar(sb, pcx - 1.0, FY0 - 0.78, S, "SCALE: 1\" = %d'" % S)
+
+    # plan leaders
+    pl_region = (FX0 + 0.08, FY0 + 0.08, FX1 - 0.08, FY1 - 0.08)
+    avoid = [tb_box, (ncx - 1.2, ncy - 1.2, ncx + 1.2, ncy + 1.2)]
+    leads = []
+    leads.append((M(d.riser_x, wo / 2), "ST'D %s RISER\nTOP ELEV.=%.2f" % (riser_std, p["z_riser"])))
+    xm = (xr1 + d.x_end) / 2
+    leads.append((M(xm, d.OD / 2), "%.0f LF-%d\" RCP W/ RUBBER GASKETS\n& CONCRETE CRADLE" % (r["barrel_L"], p["barrel_d_in"])))
+    cpt = d.emid(d.crest_cl, 1)
+    leads.append((M(cpt[0], cpt[1] - 0.3 * p["W"]), "TOP OF DAM ELEV.=%.2f\n(%d' WIDE)" % (d.z_top, p["top_w"])))
+    if La > 0:
+        leads.append((M(d.x_end + La / 2, -1.0), "OUTLET PROTECTION\nCLASS I RIPRAP, La=%.0f'" % La))
+    if fb:
+        leads.append((M(*fb), "SEDIMENT FOREBAY BERM\nVOL.=%.0f CF" % r["fb_V"]))
+    if sp_poly and d.es_geom:
+        c, de, ne, B, mm = d.es_geom
+        leads.append((M(c[0], c[1]), "EMERGENCY SPILLWAY\nCREST ELEV.=%.2f\nB=%d' BOTTOM WIDTH, %d:1 SIDES" % (d.z_sp, B, mm)))
+    leads.append((M(*d.toe[d.ea(3)][:2]), "GRADING LIMITS"))
+    cut_pts = [(a0[0] + (a1[0] - a0[0]) * t / 60.0, a0[1] + (a1[1] - a0[1]) * t / 60.0)
+               for (a0, a1) in ((ea, eb), (fa, fb_)) for t in range(61)]
+    cut_pts += ap_pts
+    for (tg, s) in leads:
+        sb.place_leader(tg, s, pl_region, 0.085, LV_TEXT, avoid, cut_pts)
+
+    # structure callout ovals
+    ovals = [(M(d.riser_x, -wo / 2), riser_std, (0.0, -1.0))]
+    if d.es_geom:
+        c, de, ne, B, mm = d.es_geom
+        ovals.append((M(c[0], c[1]), "ES-1", (ne[0], ne[1])))
+    for (P0, lab, dv) in ovals:
+        ox, oy = P0[0] + dv[0] * 0.55, P0[1] + dv[1] * 0.55
+        bxx = (ox - 0.4, oy - 0.15, ox + 0.4, oy + 0.15)
+        if any(bxx[0] < b[2] and bxx[2] > b[0] and bxx[1] < b[3] and bxx[3] > b[1] for b in sb.boxes):
+            ox, oy = ox + 0.0, oy - 0.4 * (1 if dv[1] <= 0 else -1)
+        sb.el(ox, oy, 0.36, 0.13, 1, LV_TEXT)
+        sb.tx(ox, oy, lab, 0.09, 0, "CM", LV_TEXT, font="n")
+
+    # ---------------- sections A-A (along the barrel) and B-B (across the basin at x = XB)
+    def A(x, z):
+        return (AX0 + (x - sx0) / H, AY0 + (z - zlo) / V)
+
+    def Bm(u, z):
+        return (BX0 + (u - sy0) / H, AY0 + (z - zlo) / V)
+
+    for (X0_, W_, u0, u1, title, gl, el_, Fm) in ((AX0, AW, sx0, sx1, "A-A", gA, eA, A), (BX0, BW, sy0, sy1, "B-B", gB, eB, Bm)):
+        _section_grid(sb, X0_, AY0, W_, AH, u0, u1, zlo, zhi, H, V)
+        sb.tx(X0_ + W_ / 2, AY0 + AH + 0.34, "SWM BASIN #%s SECTION %s" % (n, title), 0.14, 0, "CB", font="n")
+        sb.tx(X0_ + W_ / 2, AY0 + AH + 0.12, "HORIZ. 1\" = %d'   VERT. 1\" = %d'" % (H, V), 0.08, 0, "CB", font="n")
+        for run in _runs(el_):
+            sb.pl([Fm(u, z) for (u, z) in run], 1, 2, LV_EXIST)
+        for run in _runs(gl):
+            sb.pl([Fm(u, z) for (u, z) in run], 4, 0, LV_PROP)
+
+    # topsoil hatch on the basin floor (12")
+    R0xy = [(q[0], q[1]) for q in d.R0]
+    for (gl, Fm, f_xy) in ((gA, A, lambda u: (u, 0.0)), (gB, Bm, lambda u: (XB, u))):
+        fl = [(u, z) for (u, z) in gl if z is not None and point_in_poly(f_xy(u)[0], f_xy(u)[1], R0xy)]
+        for run in _runs_contig(fl, max(dsA, dsB) * 1.5):
+            poly = [Fm(u, z) for (u, z) in run] + [Fm(u, z - 1.0) for (u, z) in reversed(run)]
+            sb.hatch(poly, 45.0, 0.05, 0, LV_PROP)
+
+    # water surfaces
+    ptsA = [A(u, z) for (u, z) in gA + eA if z is not None]
+    ptsB = [Bm(u, z) for (u, z) in gB + eB if z is not None]
+    for i, (nm, z) in enumerate(stages):
+        a, b = _wet_span(gA, z, 0.0)
+        if a is not None and b is not None:
+            b = min(b, d.riser_x - lo / 2)
+            P0, P1 = A(a, z), A(b, z)
+            ptsA += [(P0[0] + (P1[0] - P0[0]) * t / 40.0, P0[1]) for t in range(41)]
+            sb.pl([P0, P1], 1, 0, SHEET_WATER)
+            _wl_symbol(sb, P0[0] + 0.25, z, A)
+            sb.leader((P0[0] + 0.25, P0[1]), (AX0 - 0.55, AY0 + AH - 0.2 - i * 0.32), "%s=%.2f" % (nm, z), 0.075, "RM", SHEET_WATER)
+        a, b = _wet_span(gB, z, 0.0)
+        if a is not None and b is not None:
+            P0, P1 = Bm(a, z), Bm(b, z)
+            ptsB += [(P0[0] + (P1[0] - P0[0]) * t / 40.0, P0[1]) for t in range(41)]
+            sb.pl([P0, P1], 1, 0, SHEET_WATER)
+            _wl_symbol(sb, P1[0] - 0.25, z, Bm)
+            sb.leader((P1[0] - 0.25, P1[1]), (BX0 + BW + 0.2, AY0 + AH - 0.2 - i * 0.32), "%s=%.2f" % (nm, z), 0.075, "LM", SHEET_WATER)
+
+    # riser + base (+ trash rack) in A-A
+    zb = p["inv_in"]
+    xl, xr_ = d.riser_x - lo / 2, d.riser_x + lo / 2
+    rz1 = p["z_riser"]
+    sb.pl([A(xl, zb), A(xr_, zb), A(xr_, rz1), A(xl, rz1)], 2, 0, LV_RISER, True, "w")
+    t_ = d.riser_t
+    sb.pl([A(xl + t_, zb), A(xl + t_, rz1)], 1, 2, LV_RISER)
+    sb.pl([A(xr_ - t_, zb), A(xr_ - t_, rz1)], 1, 2, LV_RISER)
+    bpj = p["base_proj"]
+    base = [A(xl - bpj, zb - p["base_t"]), A(xr_ + bpj, zb - p["base_t"]), A(xr_ + bpj, zb), A(xl - bpj, zb)]
+    sb.pl(base, 2, 0, LV_RISER, True)
+    sb.hatch(base, 45.0, 0.04, 0, LV_RISER)
+    sb.hatch(base, -45.0, 0.04, 0, LV_RISER)
+    rack_lab = ""
+    if p["trash_rack"]:
+        if d.rack:
+            A_ft, C_ft = d.rack["A"] / 12.0, d.rack["C"] / 12.0
+            rx0, rx1 = d.riser_x - A_ft / 2, d.riser_x + A_ft / 2
+            sb.pl([A(rx0, rz1), A(rx0, rz1 + C_ft), A(rx1, rz1 + C_ft), A(rx1, rz1)], 2, 0, LV_RISER)
+            k_ = 1
+            while k_ < 6:
+                xx = rx0 + k_ * A_ft / 6
+                sb.pl([A(xx, rz1), A(xx, rz1 + C_ft)], 1, 0, LV_RISER)
+                k_ += 1
+            rack_lab = "\nW/ %d\" %s TRASH RACK" % (d.rack["id"], "HDPE" if d.rack["mat"].startswith("HDPE") else "GALV. STEEL")
+        else:
+            sb.pl([A(xl - 1.0, r["orifice_inv"]), A(xl - 1.0, rz1), A(xl, rz1)], 1, 0, LV_RISER)
+    d_o = p["wq_orifice_in"] / 12.0
+    Po = A(xl, r["orifice_inv"] + d_o / 2)
+    sb.el(Po[0], Po[1], max(d_o / 2 / H, 0.02), max(d_o / 2 / V, 0.02), 1, LV_RISER, "k")
+
+    # barrel, cradle, seepage control, outlet riprap in A-A
+    ia, ib = p["inv_in"], d.inv_out
+    s_ = (ia - ib) / max(d.x_end - d.x_start, 1e-6)
+
+    def zi(x):
+        return ia - (x - d.x_start) * s_
+    pipe = [A(xr_, zi(xr_) - d.tw), A(d.x_end, ib - d.tw), A(d.x_end, ib + d.D + d.tw), A(xr_, zi(xr_) + d.D + d.tw)]
+    sb.pl(pipe, 2, 0, LV_PIPE, True, "w")
+    for off in (0.0, d.D):
+        sb.pl([A(xr_, zi(xr_) + off), A(d.x_end, ib + off)], 1, 2, LV_PIPE)
+    if p["cradle"]:
+        cb = p["cradle_base"]
+        cr = [A(xr_, zi(xr_) - d.tw - cb), A(d.x_end, ib - d.tw - cb), A(d.x_end, ib - d.tw), A(xr_, zi(xr_) - d.tw)]
+        sb.pl(cr, 1, 0, LV_PIPE, True)
+        sb.hatch(cr, 45.0, 0.05, 0, LV_PIPE)
+    n_c = r.get("n_collars", 0)
+    seep_lab = None
+    rk_top = rz1 + (d.rack["C"] / 12.0 if (p["trash_rack"] and d.rack) else 0.0)
+    boxA = [A(xl - bpj - (1.0 if (p["trash_rack"] and not d.rack) else 0.0), zb - p["base_t"]) + A(xr_ + bpj, rk_top)]
+    cbz = d.tw + (p["cradle_base"] if p["cradle"] else 0.0)
+    for k_ in range(8):
+        xa_ = xr_ + (d.x_end - xr_) * k_ / 8.0
+        xb_ = xr_ + (d.x_end - xr_) * (k_ + 1) / 8.0
+        boxA.append(A(xa_, zi(xb_) - cbz) + A(xb_, zi(xa_) + d.D + d.tw))
+    if p["seepage"].startswith("Anti") and n_c:
+        Lp = math.hypot(d.x_end - d.x_start, ia - ib)
+        first = (xr_ - d.x_start) + 2.0
+        spn = max(min(r.get("Ls", Lp * 0.6), Lp - 4.0) - first, 0.0)
+        sp = spn / max(n_c - 1, 1)
+        xc0 = None
+        for k in range(n_c):
+            dist = first + (k * sp if n_c > 1 else spn / 2.0)
+            dist = min(dist, Lp - p["collar_t"] - 1.0)
+            xc = d.x_start + dist * (d.x_end - d.x_start) / Lp
+            xc0 = xc if xc0 is None else xc0
+            zc = zi(xc) + d.D / 2
+            hh = d.OD / 2 + p["collar_p"]
+            boxA.append(A(xc, zc - hh) + A(xc + p["collar_t"], zc + hh))
+            sb.pl([A(xc, zc - hh), A(xc + p["collar_t"], zc - hh), A(xc + p["collar_t"], zc + hh), A(xc, zc + hh)],
+                  1, 0, LV_PIPE, True, "k")
+        seep_lab = (A(xc0, zi(xc0) + d.D / 2 + d.OD / 2 + p["collar_p"]),
+                    "ANTI-SEEP COLLARS (%d), %.1f' PROJ." % (n_c, p["collar_p"]))
+    elif not p["seepage"].startswith("Anti"):
+        xc = d.emid(d.crest_cl, 1)[0] + p["top_w"] / 2.0
+        zc = zi(xc) + d.D / 2
+        zt = min(zc + d.OD / 2 + 3.0 * d.OD, d.z_top - 2.0)
+        fd = [A(xc - 1.5, zc - d.OD / 2 - 2.0), A(xc + 1.5, zc - d.OD / 2 - 2.0), A(xc + 1.5, zt), A(xc - 1.5, zt)]
+        sb.pl(fd, 1, 0, LV_PIPE, True)
+        sb.dots(fd, 0.05, 0.012, LV_PIPE)
+        seep_lab = (A(xc, zt), "FILTER DIAPHRAGM")
+    if La > 0:
+        rp_ = [A(d.x_end, ib - p["apron_t"]), A(d.x_end + La, ib - p["apron_t"]), A(d.x_end + La, ib), A(d.x_end, ib)]
+        sb.pl(rp_, 1, 0, LV_SPILL, True)
+        sb.dots(rp_, 0.05, 0.012, LV_SPILL)
+        boxA.append(A(d.x_end, ib - p["apron_t"]) + A(d.x_end + La, ib))
+
+    # slope labels
+    def slope_label(Fm, gl, ua, ub, m, side):
+        za, zb_ = gz_at(gl, ua), gz_at(gl, ub)
+        if za is None or zb_ is None or abs(ub - ua) < 1e-6:
+            return
+        Pa, Pb = Fm(ua, za), Fm(ub, zb_)
+        ang = math.degrees(math.atan2(Pb[1] - Pa[1], Pb[0] - Pa[0]))
+        if ang > 90:
+            ang -= 180
+        elif ang < -90:
+            ang += 180
+        mx_, my_ = (Pa[0] + Pb[0]) / 2, (Pa[1] + Pb[1]) / 2
+        a_ = math.radians(ang)
+        sb.tx(mx_ - math.sin(a_) * 0.07, my_ + math.cos(a_) * 0.07, "%g:1" % m, 0.075, ang, "CB", LV_TEXT, occupy=False)
+    slope_label(A, gA, d.emid(d.crest_out, 1)[0] + 1.0, d.emid(d.toe, 1)[0] - 1.0, p["m_ex"], 1)
+    slope_label(A, gA, d.emid(d.R_top_in, 3)[0] + 1.0, d.emid(d.R0, 3)[0] - 1.0, p["m_in"], -1)
+    by_top = [q for q in (gB) if q[1] is not None]
+    if by_top:
+        ys_in = [u for (u, z) in gB if z is not None and abs(z - d.z_top) < 0.05]
+        if ys_in:
+            u_in = max(u for u in ys_in if u < 0) if any(u < 0 for u in ys_in) else None
+            fl_u = [u for (u, z) in gB if z is not None and point_in_poly(XB, u, R0xy)]
+            if u_in is not None and fl_u:
+                slope_label(Bm, gB, u_in + 1.0, min(fl_u) - 1.0, p["m_in"], -1)
+
+    # section leaders
+    regA = (AX0 + 0.05, AY0 + 0.05, AX0 + AW - 0.05, AY0 + AH - 0.05)
+    regB = (BX0 + 0.05, AY0 + 0.05, BX0 + BW - 0.05, AY0 + AH - 0.05)
+    obA = [b for b in [(Pp[0], Pp[1]) for Pp in ptsA]]
+    obA += [A(xl - bpj + k_ * 0.5, zb) for k_ in range(int((lo + 2 * bpj) / 0.5) + 1)]
+    obA += [A(xl, rz1), A(xr_, rz1), A(xl, (zb + rz1) / 2), A(xr_, (zb + rz1) / 2)]
+    obA += [A(d.x_start + k_ * 2.0, zi(d.x_start + k_ * 2.0) + d.D / 2) for k_ in range(int((d.x_end - d.x_start) / 2.0) + 1)]
+    lA = []
+    lA.append((A(d.riser_x, rz1), "ST'D %s RISER%s\nTOP ELEV.=%.2f" % (riser_std, rack_lab, rz1)))
+    lA.append((Po, "WQ ORIFICE (%.2f\" DIA.)\nINV.=%.2f" % (p["wq_orifice_in"], r["orifice_inv"])))
+    xm = (xr_ + d.x_end) / 2
+    lA.append((A(xm, zi(xm) - d.tw - (p["cradle_base"] if p["cradle"] else 0.0) / 2),
+               "%.0f LF-%d\" RCP WITH RUBBER GASKETS%s\nINV.(IN)=%.2f  INV.(OUT)=%.2f"
+               % (r["barrel_L"], p["barrel_d_in"], " AND CONCRETE CRADLE" if p["cradle"] else "", ia, ib)))
+    if seep_lab:
+        lA.append(seep_lab)
+    if La > 0:
+        lA.append((A(d.x_end + La / 2, ib - p["apron_t"] / 2), "OUTLET PROTECTION\nCLASS I RIPRAP"))
+    crest_x = d.emid(d.crest_cl, 1)[0]
+    lA.append((A(crest_x, d.z_top), "TOP OF DAM\nELEV.=%.2f\n(%d' WIDE)" % (d.z_top, p["top_w"])))
+    lA.append((A(-p["L"] / 4, gz_at(gA, -p["L"] / 4) or p["z_bot"]), "BOTTOM ELEV.=%.2f\n12\" TOPSOIL" % p["z_bot"]))
+    e_ok = [(u, z) for (u, z) in eA if z is not None]
+    if e_ok:
+        u_, z_ = e_ok[min(len(e_ok) - 1, max(0, len(e_ok) // 12))]
+        lA.append((A(u_, z_), "EX. GROUND"))
+    gx_ = xmin_t + 0.35 * (d.emid(d.crest_out, 3)[0] - xmin_t)
+    if gz_at(gA, gx_) is not None:
+        lA.append((A(gx_, gz_at(gA, gx_)), "PROP. GRADE"))
+    for (tg, s) in lA:
+        sb.place_leader(tg, s, regA, 0.075, LV_TEXT, boxA, obA, 0.08)
+    lB = [(Bm(0.0, p["z_bot"] if gz_at(gB, 0.0) is None else gz_at(gB, 0.0)), "BOTTOM ELEV.=%.2f" % p["z_bot"])]
+    e_ok = [(u, z) for (u, z) in eB if z is not None]
+    if e_ok:
+        u_, z_ = e_ok[min(len(e_ok) - 1, max(0, len(e_ok) // 12))]
+        lB.append((Bm(u_, z_), "EX. GROUND"))
+    for (tg, s) in lB:
+        sb.place_leader(tg, s, regB, 0.075, LV_TEXT, (), ptsB, 0.08)
+
+    # ---------------- basin data table
+    TX0, TX1, TY = 24.2, 33.6, 18.35
+    rows = [("BASIN TYPE", p["basin_type"].upper()),
+            ("100-YR INFLOW (Q100)", "%.1f CFS" % p["q100"]),
+            ("BOTTOM ELEV.", "%.2f" % p["z_bot"]),
+            ("WQV WSEL / STORAGE", "%.2f / %s CF" % (p["z_wq"], "{:,.0f}".format(r["V_wq"]))),
+            ("DESIGN (10-YR) WSEL / STORAGE", "%.2f / %s CF" % (p["z_des"], "{:,.0f}".format(r["V_des"]))),
+            ("100-YR WSEL / STORAGE", "%.2f / %s CF" % (p["z_100"], "{:,.0f}".format(r["V_100"])))]
+    if d.z_sp is not None:
+        rows.append(("EMERGENCY SPILLWAY CREST", "%.2f (B=%d', %d:1 SIDES)" % (d.z_sp, r.get("es_B", 0), p["m_es"])))
+    rows += [("TOP OF DAM / FREEBOARD", "%.2f / %.2f' (REQ. %.1f')" % (d.z_top, d.z_top - p["z_100"], r["fb_req"])),
+             ("TOP WIDTH / SIDE SLOPES", "%d' / %g:1 IN, %g:1 OUT" % (p["top_w"], p["m_in"], p["m_ex"])),
+             ("RISER (ST'D %s)" % riser_std, ("%d\" I.D. CIRCULAR, CREST %.2f" % (d.rack["id"], p["z_riser"])) if d.circ
+              else ("%.1f' x %.1f', CREST %.2f" % (d.riser_li, d.riser_wi, p["z_riser"])))]
+    if d.circ and p["trash_rack"] and d.rack:
+        rows.append(("TRASH RACK (SWM-DR)", "%s, A=%g\" C=%g\"%s" % ("HDPE" if d.rack["mat"].startswith("HDPE") else "GALV. STEEL",
+                                                                   d.rack["A"], d.rack["C"], ", ACCESS DOOR" if d.rack.get("door") else "")))
+    rows += [("WQ ORIFICE", "%.2f\" DIA., INV. %.2f" % (p["wq_orifice_in"], r["orifice_inv"])),
+             ("BARREL", "%.0f LF %d\" RCP @ %.2f%%" % (r["barrel_L"], p["barrel_d_in"], p["barrel_s"])),
+             ("SEEPAGE CONTROL", ("%d ANTI-SEEP COLLARS" % n_c) if p["seepage"].startswith("Anti") else "FILTER DIAPHRAGM"),
+             ("PRINCIPAL / AUX. CAPACITY", "%.1f / %.1f CFS" % (r["Qp"], r.get("Qes", 0.0))),
+             ("WQV DRAWDOWN", "%.1f HR" % r["drawdown_hr"]),
+             ("EARTHWORK CUT / FILL", "%s / %s CY" % ("{:,.0f}".format(r["cut_cy"]), "{:,.0f}".format(r["fill_cy"])))]
+    rh = 0.3
+    split_x = TX0 + 3.9
+    sb.rect(TX0, TY - rh, TX1, TY, 2, fill=None)
+    sb.tx((TX0 + TX1) / 2, TY - rh / 2, "SWM BASIN #%s DATA" % n, 0.13, 0, "CM", font="b")
+    y = TY - rh
+    for (a, b) in rows:
+        sb.rect(TX0, y - rh, TX1, y, 1)
+        sb.line(split_x, y - rh, split_x, y, 1)
+        sb.tx(TX0 + 0.08, y - rh / 2, a, 0.09, 0, "LM", font="n")
+        sb.tx(split_x + 0.08, y - rh / 2, b, 0.09, 0, "LM", font="n")
+        y -= rh
+    sb.rect(TX0, y, TX1, TY, 3)
+    npass = sum(1 for c in d.checks if c[0] == "PASS")
+    nwarn = sum(1 for c in d.checks if c[0] == "WARN")
+    nfail = sum(1 for c in d.checks if c[0] == "FAIL")
+    y -= 0.25
+    sb.tx(TX0, y, "VDOT DRAINAGE MANUAL CH. 11 CHECKS: %d PASS, %d WARN, %d FAIL" % (npass, nwarn, nfail), 0.09, 0, "LM", font="b")
+    for c in [c for c in d.checks if c[0] in ("FAIL", "WARN")][:5]:
+        y -= 0.17
+        t_ = "%s - %s" % (c[0], c[1].upper())
+        sb.tx(TX0 + 0.1, y, t_[:86], 0.075, 0, "LM", font="n")
+
+    # legend
+    ly = min(y - 0.45, 12.4)
+    sb.tx(TX0, ly, "LEGEND", 0.11, 0, "LM", font="b")
+    leg = [(LV_EXIST, 1, 2, "EXISTING CONTOUR"), (LV_PROP, 1, 0, "PROPOSED CONTOUR"), (LV_PROP, 1, 3, "GRADING LIMITS"),
+           (LV_EMB, 3, 0, "TOP OF EMBANKMENT"), (LV_SHEET, 2, 4, "SECTION CUT LINE"), (SHEET_WATER, 1, 0, "WATER SURFACE ELEV.")]
+    for i, (lay, w_, st_, s) in enumerate(leg):
+        yy = ly - 0.3 - i * 0.26
+        sb.line(TX0 + 0.1, yy, TX0 + 1.0, yy, w_, st_, lay)
+        sb.tx(TX0 + 1.2, yy, s, 0.085, 0, "LM", font="n")
+    if sp_poly:
+        yy = ly - 0.3 - len(leg) * 0.26
+        lb = [(TX0 + 0.1, yy - 0.08), (TX0 + 1.0, yy - 0.08), (TX0 + 1.0, yy + 0.08), (TX0 + 0.1, yy + 0.08)]
+        sb.pl(lb, 1, 0, LV_SPILL, True)
+        sb.hatch(lb, 45.0, 0.07, 0, LV_SPILL)
+        sb.tx(TX0 + 1.2, yy, "EMERGENCY SPILLWAY", 0.085, 0, "LM", font="n")
+
+    # ---------------- notes and scale bars
+    import textwrap
+    sb.tx(2.2, 2.5, "NOTES:", 0.11, 0, "LB", font="b")
+    yy = 2.33
+    for i, note in enumerate(SHEET_NOTES):
+        for j, ln in enumerate(textwrap.wrap(note, 165)):
+            sb.tx(2.2 if j == 0 else 2.42, yy, ("%d. " % (i + 1) + ln) if j == 0 else ln, 0.08, 0, "LT", font="n")
+            yy -= 0.15
+    for (x0_, lab, ft) in ((23.6, "VERTICAL SCALE", V), (26.0, "HORIZONTAL SCALE", H)):
+        sb.rect(x0_, 1.2, x0_ + 2.3, 1.95, 1)
+        sb.tx(x0_ + 1.15, 1.84, lab, 0.08, 0, "CM", font="n")
+        _scale_bar(sb, x0_ + 0.15, 1.5, ft, None)
+
+    meta = {"S": S, "H": H, "V": V, "n": n}
+    return sb, bd, meta
+
+
+def gz_at(prof, u):
+    """Linear interpolation in a sampled [(u, z or None)] profile."""
+    for i in range(1, len(prof)):
+        (ua, za), (ub, zb) = prof[i - 1], prof[i]
+        if ua <= u <= ub:
+            if za is None or zb is None:
+                return za if zb is None else zb
+            return za + (zb - za) * (u - ua) / max(ub - ua, 1e-12)
+    return None
+
+
+def _runs_contig(samples, gap):
+    out, cur = [], []
+    for q in samples:
+        if cur and q[0] - cur[-1][0] > gap:
+            if len(cur) >= 2:
+                out.append(cur)
+            cur = []
+        cur.append(q)
+    if len(cur) >= 2:
+        out.append(cur)
+    return out
+
+
+def _wl_symbol(sb, X, z, Fm):
+    Y = Fm(0.0, z)[1]
+    s = 0.06
+    sb.pl([(X - s, Y + s * 1.6), (X + s, Y + s * 1.6), (X, Y)], 1, 0, SHEET_WATER, True)
+    sb.line(X - s * 0.7, Y - 0.03, X + s * 0.7, Y - 0.03, 1, 0, SHEET_WATER)
+    sb.line(X - s * 0.4, Y - 0.06, X + s * 0.4, Y - 0.06, 1, 0, SHEET_WATER)
+
+
+def _scale_bar(sb, x, y, ft_per_in, title):
+    """2" graphic scale (two 1" halves, white / black) with 0, 1x, 2x labels."""
+    if title:
+        sb.tx(x + 1.0, y + 0.16, title, 0.085, 0, "CB", font="n")
+    sb.rect(x, y, x + 1.0, y + 0.07, 1, fill="w")
+    sb.rect(x + 1.0, y, x + 2.0, y + 0.07, 1, fill="k")
+    for k_, s in enumerate(("0", "%g'" % ft_per_in, "%g'" % (2 * ft_per_in))):
+        sb.tx(x + k_ * 1.0, y - 0.06, s, 0.07, 0, "CT", font="n")
+
+
+def _section_grid(sb, X0, Y0, W, Hh, u0, u1, zlo, zhi, H, V):
+    mi_u = _nice_at_least(0.2 * H)
+    ma_u = mi_u * 5
+    mi_z = _nice_at_least(0.2 * V)
+    ma_z = mi_z * 5
+    k = int(math.ceil(u0 / mi_u))
+    while k * mi_u <= u1 + 1e-9:
+        u = k * mi_u
+        X = X0 + (u - u0) / H
+        major = abs(u / ma_u - round(u / ma_u)) < 1e-9
+        sb.line(X, Y0, X, Y0 + Hh, 1 if major else 0, 0 if major else 1, LV_SHEET_GRID)
+        if major:
+            sb.tx(X, Y0 - 0.06, "%d'" % int(round(u)), 0.07, 0, "CT", LV_SHEET_GRID, occupy=False)
+        k += 1
+    k = int(math.ceil(zlo / mi_z))
+    while k * mi_z <= zhi + 1e-9:
+        z = k * mi_z
+        Y = Y0 + (z - zlo) / V
+        major = abs(z / ma_z - round(z / ma_z)) < 1e-9
+        sb.line(X0, Y, X0 + W, Y, 1 if major else 0, 0 if major else 1, LV_SHEET_GRID)
+        if major:
+            sb.tx(X0 - 0.06, Y, "%d" % int(round(z)), 0.07, 0, "RM", LV_SHEET_GRID, occupy=False)
+            sb.tx(X0 + W + 0.06, Y, "%d" % int(round(z)), 0.07, 0, "LM", LV_SHEET_GRID, occupy=False)
+        k += 1
+    sb.rect(X0, Y0, X0 + W, Y0 + Hh, 1, 0, LV_SHEET_GRID)
+
+
+# ---------------------------------------------------------------- SVG / PDF
+def plan_sheet_svg(prims, page_w, page_h):
+    def esc(s):
+        return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    sc = min(page_w / SHEET_W, page_h / SHEET_H)
+    ox, oy = (page_w - SHEET_W * sc) / 2.0, (page_h - SHEET_H * sc) / 2.0
+    o = ['<svg xmlns="http://www.w3.org/2000/svg" width="%gin" height="%gin" viewBox="0 0 %g %g">' % (page_w, page_h, page_w, page_h),
+         '<rect x="0" y="0" width="%g" height="%g" fill="#ffffff"/>' % (page_w, page_h),
+         '<g transform="translate(%.4f,%.4f) scale(%.6f)" stroke-linecap="round" stroke-linejoin="round" '
+         'font-family="Arial, Helvetica, sans-serif">' % (ox, oy, sc)]
+    fills = {"k": None, "w": "#ffffff", "g": "#d0d0d0"}
+    for pr in prims:
+        kind = pr[0]
+        if kind == "pl":
+            _, pts, w, style, layer, closed, fill = pr
+            col = SHEET_SVG_COL.get(layer, "#000000")
+            fc = "none" if fill is None else (col if fill == "k" else fills[fill])
+            d_ = " ".join("%.4f,%.4f" % (x, SHEET_H - y) for (x, y) in pts)
+            dash = (' stroke-dasharray="%s"' % SHEET_DASH[style]) if style in SHEET_DASH else ""
+            sw = 0.003 + 0.0035 * w
+            o.append('<%s points="%s" fill="%s" stroke="%s" stroke-width="%.4f"%s/>' %
+                     ("polygon" if closed else "polyline", d_, fc, col, sw, dash))
+        elif kind == "el":
+            _, cx, cy, rx, ry, w, layer, fill = pr
+            col = SHEET_SVG_COL.get(layer, "#000000")
+            fc = "none" if fill is None else (col if fill == "k" else fills[fill])
+            o.append('<ellipse cx="%.4f" cy="%.4f" rx="%.4f" ry="%.4f" fill="%s" stroke="%s" stroke-width="%.4f"/>' %
+                     (cx, SHEET_H - cy, rx, ry, fc, col, 0.003 + 0.0035 * w))
+        else:
+            _, x, y, s, h, rot, just, layer, font = pr
+            col = SHEET_SVG_COL.get(layer, "#000000")
+            anc = {"L": "start", "C": "middle", "R": "end"}[just[0]]
+            Y = SHEET_H - y
+            # baseline offsets (cap height ~ 0.716 em for Arial): top / middle / bottom
+            fs = h / 0.716
+            dy = {"T": h, "M": h / 2.0, "B": 0.0}[just[1]]
+            tr = (' transform="rotate(%.3f %.4f %.4f)"' % (-rot, x, Y)) if abs(rot) > 1e-6 else ""
+            sty = ' font-style="italic"' if font == "i" else (' font-weight="bold"' if font == "b" else "")
+            o.append('<text x="%.4f" y="%.4f" font-size="%.4f" text-anchor="%s" fill="%s" stroke="none"%s%s>%s</text>' %
+                     (x, Y + dy, fs, anc, col, sty, tr, esc(s)))
+    o.append("</g></svg>")
+    return "\n".join(o)
+
+
+def write_plan_sheet_pdf(prims, pdf_path, size_name):
+    """Returns (True, pdf_path) or (False, html_path) when no headless browser is available."""
+    import os
+    import shutil
+    import tempfile
+    pw, ph = SHEET_PAGES.get(size_name, (SHEET_W, SHEET_H))
+    svg = plan_sheet_svg(prims, pw, ph)
+    html = ("<!DOCTYPE html><html><head><meta charset='utf-8'><title>SWM Basin Plan Sheet</title><style>"
+            "@page{size:%gin %gin;margin:0}html,body{margin:0;padding:0;background:#fff}svg{display:block}"
+            "</style></head><body>%s</body></html>" % (pw, ph, svg))
+    work = tempfile.mkdtemp(prefix="swm_sheet_")
+    try:
+        hp = os.path.join(work, "SWM_Plan_Sheet.html")
+        with open(hp, "w", encoding="utf-8") as fh:
+            fh.write(html)
+        if html_to_pdf(hp, os.path.abspath(pdf_path)):
+            return True, os.path.abspath(pdf_path)
+        alt = os.path.splitext(os.path.abspath(pdf_path))[0] + ".html"
+        with open(alt, "w", encoding="utf-8") as fh:
+            fh.write(html)
+        return False, alt
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def sheet_border_path(p):
+    import os
+    fp = str(p.get("sh_border", "") or "").strip().strip('"')
+    if fp:
+        return fp
+    here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+    return os.path.join(here, SHEET_BORDER_FILE)
+
+
+# ---------------------------------------------------------------- DGN sheet model
+class SheetDgnWriter(MstnWriter):
+    """Writes the sheet primitives into a new sheet model at plot scale S (1 sheet inch = S ft)."""
+
+    TEXT_JUST = {"LT": "eLeftTop", "LM": "eLeftMiddle", "LB": "eLeftBaseline", "CT": "eCenterTop", "CM": "eCenterMiddle",
+                 "CB": "eCenterBaseline", "RT": "eRightTop", "RM": "eRightMiddle", "RB": "eRightBaseline"}
+
+    def __init__(self, unit_name, model_name):
+        self.dgnFile = ISessionMgr.GetActiveDgnFile()
+        self._levels, self._colors, self._itypes = {}, {}, {}
+        self._ilib, self._ilibs = None, []
+        self.water_data = self.item_data = None
+        self.item_errors = self.item_ok = 0
+        self.last_item_error = ""
+        self.unit_name = unit_name
+        name, k = model_name, 2
+        while self.dgnFile.FindModelIdByName(name) >= 0:
+            name = "%s (%d)" % (model_name, k)
+            k += 1
+        self.name = name
+        model = None
+        try:
+            model = self.dgnFile.CreateNewModel(MsPyDgnModelStatus(), name, DgnModelType.eSheet, False)
+        except Exception:
+            model = None
+        if model is None:
+            model = self.dgnFile.CreateNewModel(MsPyDgnModelStatus(), name, DgnModelType.eNormal, False)
+        if model is None:
+            raise RuntimeError("Could not create the sheet model '%s'." % name)
+        self.model = model
+        self.modelRef = model
+        info = model.GetModelInfo()
+        ft_m = 1200.0 / 3937.0 if unit_name.startswith("US") else 0.3048
+        self.k = info.GetUorPerMeter() * ft_m
+        try:
+            self.go = info.GetGlobalOrigin()
+        except Exception:
+            self.go = DPoint3d(0.0, 0.0, 0.0)
+        self.border_note = ""
+
+    def P(self, x, y):
+        f = self.S * self.k
+        return DPoint3d(x * f + self.go.x, y * f + self.go.y, 0.0)
+
+    def _finish(self, eeh, layer, weight=0, style=0):
+        setter = ElementPropertiesSetter()
+        setter.SetLevel(self.level_id(LV_TEXT if layer == SHEET_WATER else layer))
+        setter.SetColor(COLOR_BYLEVEL)
+        setter.SetWeight(int(weight))
+        try:
+            setter.SetLinestyle(int(style), None)
+        except Exception:
+            pass
+        setter.Apply(eeh)
+        eeh.AddToModel()
+
+    def copy_border(self, path):
+        """Copy the VDOT border cell + tags into the sheet model, scaled to S and placed with its plot shape at 0,0."""
+        import os
+        if not path or not os.path.isfile(path):
+            self.border_note = "border DGN not found (%s) - built-in border used" % path
+            return False
+        try:
+            doc = DgnDocument.CreateForLocalFile(path)
+            sf = DgnFile(doc, DgnFileOpenMode.eReadOnly)
+            sf.LoadDgnFile()
+            smodel = sf.LoadRootModelById(sf.GetDefaultModelId(), True)[1]
+            sf.FillSectionsInModel(smodel)
+            sinfo = smodel.GetModelInfo()
+            sk = sinfo.GetUorPerMeter() * (1200.0 / 3937.0 if self.unit_name.startswith("US") else 0.3048)
+            cp = ElementCopyContext(self.model)
+            n = 0
+            for er in smodel.GetGraphicElements():
+                eeh = EditElementHandle(er, smodel)
+                if cp.DoCopy(eeh) == 0:
+                    n += 1
+            if n == 0:
+                raise RuntimeError("no border elements copied")
+            s = self.S / BORDER_FT_PER_IN * self.k / sk
+            ox, oy = BORDER_ORIGIN_FT[0] * sk, BORDER_ORIGIN_FT[1] * sk
+            t = Transform.FromRowValues(s, 0, 0, self.go.x - s * ox, 0, s, 0, self.go.y - s * oy, 0, 0, 1, 0)
+            for er in list(self.model.GetGraphicElements()):
+                eeh = EditElementHandle(er, self.model)
+                eeh.GetHandler().ApplyTransform(eeh, TransformInfo(t))
+                eeh.ReplaceInModel(er)
+            self.border_note = "border copied from %s" % os.path.basename(path)
+            return True
+        except Exception as ex:
+            self.border_note = "border copy failed (%s) - built-in border used" % ex
+            for er in list(self.model.GetGraphicElements()):
+                try:
+                    EditElementHandle(er, self.model).DeleteFromModel()
+                except Exception:
+                    pass
+            return False
+
+    def write_prims(self, prims):
+        font = DgnFontManager.GetDefaultTrueTypeFont()
+        f = self.S * self.k
+        n = 0
+        for pr in prims:
+            kind = pr[0]
+            if kind == "pl":
+                _, pts, w, style, layer, closed, fill = pr
+                if closed:
+                    arr = DPoint3dArray()
+                    for (x, y) in pts + [pts[0]]:
+                        arr.append(self.P(x, y))
+                    eeh = EditElementHandle()
+                    if ShapeHandler.CreateShapeElement(eeh, None, arr, False, self.model) != BentleyStatus.eSUCCESS:
+                        continue
+                    if fill == "k":
+                        try:
+                            eeh.GetHandler().AddSolidFill(eeh, None, True)
+                        except Exception:
+                            pass
+                    self._finish(eeh, layer, w, style)
+                    n += 1
+                    continue
+                for i0 in range(0, len(pts) - 1, 4000):
+                    chunk = pts[i0:i0 + 4001]
+                    if len(chunk) < 2:
+                        continue
+                    arr = DPoint3dArray()
+                    for (x, y) in chunk:
+                        arr.append(self.P(x, y))
+                    eeh = EditElementHandle()
+                    if LineStringHandler.CreateLineStringElement(eeh, None, arr, False, self.model) == BentleyStatus.eSUCCESS:
+                        self._finish(eeh, layer, w, style)
+                        n += 1
+            elif kind == "el":
+                _, cx, cy, rx, ry, w, layer, fill = pr
+                eeh = EditElementHandle()
+                st = EllipseHandler.CreateEllipseElement(eeh, None, self.P(cx, cy), rx * f, ry * f, 0.0, False, self.model)
+                if st != BentleyStatus.eSUCCESS:
+                    continue
+                if fill == "k":
+                    try:
+                        eeh.GetHandler().AddSolidFill(eeh, None, True)
+                    except Exception:
+                        pass
+                self._finish(eeh, layer, w, 0)
+                n += 1
+            else:
+                _, x, y, s, h, rot, just, layer, ft = pr
+                th = h * f
+                tbp = TextBlockProperties.Create(self.model)
+                pp = ParagraphProperties.Create(self.model)
+                pp.SetJustification(getattr(TextElementJustification, self.TEXT_JUST.get(just, "eLeftBaseline")))
+                rp = RunProperties.Create(font, DPoint2d(th, th), self.model)
+                if ft == "i":
+                    try:
+                        rp.SetIsItalic(True)
+                    except Exception:
+                        pass
+                elif ft == "b":
+                    try:
+                        rp.SetIsBold(True)
+                    except Exception:
+                        pass
+                tb = TextBlock(tbp, pp, rp, self.model)
+                tb.AppendText(s)
+                tb.SetUserOrigin(self.P(x, y))
+                if abs(rot) > 1e-6:
+                    tb.SetOrientation(RotMatrix.FromAxisAndRotationAngle(2, math.radians(rot)))
+                tb.PerformLayout()
+                eeh = EditElementHandle()
+                if TextHandlerBase.CreateElement(eeh, None, tb) == TextBlockToElementResult.eTEXTBLOCK_TO_ELEMENT_RESULT_Success:
+                    self._finish(eeh, layer, 1 if ft == "b" else 0, 0)
+                    n += 1
+        return n
+
+
+def write_plan_sheet_dgn(sb, bd, meta, p, unit_name):
+    """Create the sheet model. Returns (model name, element count, border note)."""
+    w = SheetDgnWriter(unit_name, "SWM Basin %s Sheet" % meta["n"])
+    w.S = float(meta["S"])
+    if not w.copy_border(sheet_border_path(p)):
+        w.write_prims(bd.prims)
+    n = w.write_prims(sb.prims)
+    return w.name, n, w.border_note
 
 
 # ==========================================================================

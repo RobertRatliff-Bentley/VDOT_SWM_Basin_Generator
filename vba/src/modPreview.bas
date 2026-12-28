@@ -1529,7 +1529,7 @@ Private Function pvLogoFile() As String
     Next dv
 End Function
 
-Private Function pvProjectDir() As String
+Public Function pvProjectDir() As String
     ' folder of the VDOT_SWM_Basin_Generator .mvba (late bound; empty when unavailable)
     Dim app As Object, ide As Object, prjs As Object, prj As Object, fn As String, i As Long, cnt As Long
     pvProjectDir = ""

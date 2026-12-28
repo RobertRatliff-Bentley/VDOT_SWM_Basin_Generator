@@ -14,6 +14,8 @@ Two equivalent editions are included. They share the same UI, the same calculati
 
 ![Python UI](docs/img/python_ui.png)
 
+![Plan sheet](docs/img/plan_sheet.png)
+
 ## Features
 
 - 3D meshes for the basin floor, interior slopes, safety bench, embankment, daylight to existing ground, cutoff trench, SWM-1 (rectangular) or SWM-DR (circular) riser with an HDPE or galvanized SWM-DR trash rack and optional anti-vortex plate, RCP barrel with anti-seep collars and an SWM-DR cradle, emergency (auxiliary) spillway, outlet riprap, and transparent WQ / Design / Q100 water surfaces.
@@ -22,6 +24,7 @@ Two equivalent editions are included. They share the same UI, the same calculati
 - Proposed and existing contours with labels.
 - Item types on the water surfaces, contours and cutoff trench (elevation and related calculation).
 - Export a PDF design report with the plan, section and calculation-table images plus every calculation, check and the stage-storage table.
+- Build a **VDOT plan sheet** (*Plan Sheet...* button): plan, Sections A-A and B-B with WQV / 10-yr / 100-yr water surfaces, the Basin Data table, legend, notes and scale bars. Output is a PDF and/or a DGN sheet model that uses the VDOT border in `VDOT_Plan_Sheet_Border.dgn` (keep it beside the script or `.mvba`).
 - Save, load and reset designs as `.json` files, and set the basin origin with *Pick Origin Point* (no AOI shape needed).
 - Out-of-order stage elevations get a red border and a tooltip. Override fields show **Auto** when computed.
 - Click a PASS / WARN / FAIL chip to filter the compliance list. Double-click a check to jump to its input.
@@ -59,11 +62,13 @@ Two equivalent editions are included. They share the same UI, the same calculati
 **Python**
 1. Copy `VDOT_SWM_Basin_Generator.py` into a folder of your choice (for example your workspace `Standards\Macros`).
 2. In MicroStation: **Utilities → Python Manager → Load → Run**, or use the key-in `python load "C:\path\VDOT_SWM_Basin_Generator.py"`.
-3. PyQt5 must be available in MicroStation's Python. Outside MicroStation the script opens in preview-only mode.
+3. Keep `VDOT_Plan_Sheet_Border.dgn` in the same folder for the plan-sheet border.
+4. PyQt5 must be available in MicroStation's Python. Outside MicroStation the script opens in preview-only mode.
 
 **VBA**
 1. Copy `VDOT_SWM_Basin_Generator.mvba` into a macro folder on `MS_VBASEARCHDIRECTORIES`.
-2. Use the key-ins `vba load VDOT_SWM_Basin_Generator` and then `vba run [VDOT_SWM_Basin_Generator]modMain.Main`.
+2. Keep `VDOT_Plan_Sheet_Border.dgn` in the same folder (a copy is in `python/`).
+3. Use the key-ins `vba load VDOT_SWM_Basin_Generator` and then `vba run [VDOT_SWM_Basin_Generator]modMain.Main`.
 
 `vba/src/` holds the exported modules and classes so you can review and diff them. The `.mvba` file is the ready-to-run project.
 

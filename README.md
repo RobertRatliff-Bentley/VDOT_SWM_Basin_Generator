@@ -28,6 +28,7 @@ Two equivalent editions are included. They share the same UI, the same calculati
 - Save, load and reset designs as `.json` files, and set the basin origin with *Pick Origin Point* (no AOI shape needed).
 - Out-of-order stage elevations get a red border and a tooltip. Override fields show **Auto** when computed.
 - Click a PASS / WARN / FAIL chip to filter the compliance list. Double-click a check to jump to its input.
+- **Suggest fixes** for any FAIL / WARN check: the tool tries candidate input changes (for example moving the emergency spillway onto natural ground, armouring it with riprap, widening the top, raising the embankment, adding the cradle), re-runs the design for each, and lists only the verified ones with the resulting status. Apply one with a click, or use **Fix All FAILs** to apply the first verified fix for every FAIL after a confirmation.
 - *Delete All* removes every 3D basin, calculation table and plan-sheet model placed this session in one click, after a confirmation that lists them (it switches off an active sheet first), then resets every input to its default and clears the picked AOI / contour ground.
 - Light and dark modes.
 

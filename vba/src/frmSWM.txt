@@ -204,6 +204,9 @@ Private mFlashKey As String           ' input highlighted after a compliance jum
 Private mFlashUntil As Single
 Private lblCompFilter As Object
 Private btnCompAll As Object
+Private btnFixSug As Object, btnFixAll As Object, btnFixApply As Object, lstFix As Object
+Private mFixes As Collection           ' verified suggestions for mFixTitle (Array(label, changes, status))
+Private mFixTitle As String, mFixSig As String
 Private btnOrigin As Object
 Private mRPW As Double
 Private mRPH As Double
@@ -1355,6 +1358,15 @@ Private Sub BuildCompPage(pg As Object)
     Set btnCompAll = NewButton(pg, "Show all", 0, 0, 100, 20, "btn:compall", "btn")
     btnCompAll.Visible = False
     Set lblCompDetail = NewLabel(pg, "", 0, 0, 200, 60, "", 10, False, 1, True, "compdetail")
+    Set btnFixSug = NewButton(pg, ChrW(&H2692) & "  Suggest Fixes", 0, 0, 116, 22, "btn:fixsug", "btn")
+    Fnt btnFixSug, 10, True, "Segoe UI Symbol"
+    btnFixSug.ControlTipText = "Test candidate input changes for the selected FAIL / WARN check and list the ones that clear it"
+    Set btnFixAll = NewButton(pg, "Fix All FAILs" & ChrW(&H2026), 0, 0, 104, 22, "btn:fixall", "btn")
+    btnFixAll.ControlTipText = "Apply the first verified suggestion for every FAIL check (asks first)"
+    Set btnFixApply = NewButton(pg, "Apply Fix", 0, 0, 84, 22, "btn:fixapply", "primary")
+    btnFixApply.ControlTipText = "Apply the selected suggestion (or double-click it)"
+    Set lstFix = NewList(pg, 2, "lst:fix")
+    lstFix.ControlTipText = "Verified fixes for the selected check - double-click to apply"
     Set lblCompNote = NewLabel(pg, "Concept-level checks. Final design requires reservoir routing, seepage / slope-stability " & _
         "analysis, structural design and approval by VDOT / DEQ.", 0, 0, 200, 26, "#6E7681", 8.5, False, 1, True)
 End Sub
@@ -1631,11 +1643,16 @@ Private Sub LayoutComp()
     c2 = (pw - 8) - c0 - c1 - c3 - 18
     If c2 < 60 Then c2 = 60
     PlaceHdrs lblCompHdr, Array(c0, c1, c2, c3 + 18), 4, y0
-    lh = ph - (y0 + 18) - 4 - 64 - 30
+    lh = ph - (y0 + 18) - 4 - 64 - 30 - 92
     If lh < 50 Then lh = 50
     lstComp.Left = 4: lstComp.Top = y0 + 18: lstComp.Width = pw - 8: lstComp.Height = lh
     lstComp.ColumnWidths = CStr(CLng(c0)) & " pt;" & CStr(CLng(c1)) & " pt;" & CStr(CLng(c2)) & " pt;" & CStr(CLng(c3)) & " pt"
     lblCompDetail.Left = 4: lblCompDetail.Top = y0 + 18 + lh + 4: lblCompDetail.Width = pw - 8: lblCompDetail.Height = 62
+    btnFixSug.Left = 4: btnFixSug.Top = lblCompDetail.Top + 64
+    btnFixAll.Left = btnFixSug.Left + btnFixSug.Width + 6: btnFixAll.Top = btnFixSug.Top
+    btnFixApply.Left = pw - 4 - btnFixApply.Width: btnFixApply.Top = btnFixSug.Top
+    lstFix.Left = 4: lstFix.Top = btnFixSug.Top + 25: lstFix.Width = pw - 8: lstFix.Height = 62
+    lstFix.ColumnWidths = CStr(CLng(pw - 8 - 80)) & " pt;56 pt"
     lblCompNote.Left = 4: lblCompNote.Top = ph - 28: lblCompNote.Width = pw - 8: lblCompNote.Height = 26
     Err.Clear
 End Sub
@@ -1985,6 +2002,8 @@ Public Sub CtlEvent(ByVal k As String, ByVal ev As String)
             ElseIf nm = "comp" Then
                 If ev = "Click" Then CompSelect
                 If ev = "DblClick" Then CompJump
+            ElseIf nm = "fix" Then
+                If ev = "DblClick" Then FixApply
             End If
         Case "chip"
             If ev = "Click" Then ChipClicked nm
@@ -2073,6 +2092,9 @@ Private Sub ButtonClick(ByVal nm As String)
         Case "compall"
             mCompFilter = ""
             If Not mDesign Is Nothing Then FillCompliance mDesign
+        Case "fixsug": FixSuggest
+        Case "fixall": FixAllFails
+        Case "fixapply": FixApply
         Case "lvlon": ToggleLevels LEVELS_OFF(), True, True
         Case "lvloff": ToggleLevels LEVELS_OFF(), False, True
         Case "dimapply": DimApply
@@ -2467,6 +2489,117 @@ Private Sub CompSelect()
         lblCompDetail.Caption = CStr(c(0)) & "   " & CStr(c(1)) & vbLf & CStr(c(2)) & vbLf & CStr(c(3))
     End If
     ApplyRole lblCompDetail, "compdetail", ""
+    FixRefresh
+End Sub
+
+' ---- fix suggestions for the selected FAIL / WARN check
+Private Function CompTitle() As String
+    Dim i As Long, c As Variant
+    i = lstComp.ListIndex
+    If i < 0 Or i >= mCompRows.Count Then Exit Function
+    c = mCompRows.Item(i + 1)
+    CompTitle = CStr(c(1))
+End Function
+
+Private Sub FixRefresh()
+    Dim t As String, it As Variant, fixable As Boolean, nFail As Long
+    On Error Resume Next
+    t = CompTitle()
+    fixable = (mCompSt = ST_FAIL Or mCompSt = ST_WARN)
+    lstFix.Clear
+    If fixable And Len(mFixTitle) > 0 And t = mFixTitle And mFixSig = ValuesSig() And Not mFixes Is Nothing Then
+        If mFixes.Count = 0 Then
+            lstFix.AddItem "No automatic fix found - adjust the input manually."
+            lstFix.List(0, 1) = ""
+        Else
+            For Each it In mFixes
+                lstFix.AddItem CStr(it(0))
+                lstFix.List(lstFix.ListCount - 1, 1) = ChrW(&H2192) & " " & CStr(it(2))
+            Next it
+            lstFix.ListIndex = 0
+        End If
+    ElseIf fixable Then
+        lstFix.AddItem "Click Suggest Fixes to test corrections for """ & t & """."
+    End If
+    If Not mDesign Is Nothing Then nFail = mDesign.CountStatus(ST_FAIL)
+    SetEnabledBtn btnFixSug, fixable, "btn"
+    SetEnabledBtn btnFixAll, nFail > 0, "btn"
+    btnFixAll.Caption = "Fix All FAILs" & IIf(nFail > 0, " (" & nFail & ")", "") & ChrW(&H2026)
+    SetEnabledBtn btnFixApply, (t = mFixTitle And Not mFixes Is Nothing And mFixSig = ValuesSig() And fixable), "primary"
+    If btnFixApply.Enabled Then SetEnabledBtn btnFixApply, mFixes.Count > 0, "primary"
+    Err.Clear
+End Sub
+
+Private Sub FixSuggest()
+    Dim t As String
+    If mDesign Is Nothing Then Exit Sub
+    t = CompTitle()
+    If Len(t) = 0 Or Not (mCompSt = ST_FAIL Or mCompSt = ST_WARN) Then Exit Sub
+    SetStatus "Testing fixes for """ & t & """" & ChrW(&H2026), "#8B949E"
+    SetBusy True
+    Set mFixes = modFix.SuggestFixes(GetValues(), mTin, t)
+    SetBusy False
+    mFixTitle = t
+    mFixSig = ValuesSig()
+    FixRefresh
+    If mFixes.Count > 0 Then
+        SetStatus CStr(mFixes.Count) & " verified fix(es) for """ & t & """ - select one and click Apply Fix.", "#8B949E"
+    Else
+        SetStatus "No automatic fix found for """ & t & """.", "#D29922"
+    End If
+End Sub
+
+Private Sub FixApply()
+    Dim i As Long, it As Variant, t As String, ch As Object
+    If mFixes Is Nothing Then Exit Sub
+    If mFixSig <> ValuesSig() Then Exit Sub
+    i = lstFix.ListIndex
+    If i < 0 Or i >= mFixes.Count Then Exit Sub
+    it = mFixes.Item(i + 1)
+    Set ch = it(1)
+    t = mFixTitle
+    Set mFixes = Nothing
+    mFixTitle = ""
+    ApplyValues ch
+    SetStatus "Applied fix: " & CStr(it(0)) & "  (" & t & " " & ChrW(&H2192) & " " & CStr(it(2)) & ")", "#3FB950"
+End Sub
+
+Private Sub FixAllFails()
+    Dim done As Collection, left_ As Collection, chg As Object, msg As String, it As Variant
+    If mDesign Is Nothing Then Exit Sub
+    Set done = New Collection
+    Set left_ = New Collection
+    SetStatus "Testing fixes for all FAIL checks" & ChrW(&H2026), "#8B949E"
+    SetBusy True
+    Set chg = modFix.AutoFix(GetValues(), mTin, done, left_)
+    SetBusy False
+    If chg.Count = 0 Then
+        SetStatus "No automatic fixes were found for the FAIL checks.", "#D29922"
+        MsgBox "No automatic fixes were found for the FAIL checks.", vbInformation, APP_TITLE
+        Exit Sub
+    End If
+    msg = "Apply these " & done.Count & " verified fix(es)?" & vbLf
+    For Each it In done
+        msg = msg & vbLf & ChrW(&H2022) & " " & CStr(it)
+    Next it
+    If left_.Count > 0 Then
+        msg = msg & vbLf & vbLf & "Still failing afterwards (fix manually):"
+        For Each it In left_
+            msg = msg & vbLf & ChrW(&H2022) & " " & CStr(it)
+        Next it
+    End If
+    If MsgBox(msg, vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then
+        SetStatus "Fix All cancelled.", "#8B949E"
+        Exit Sub
+    End If
+    Set mFixes = Nothing
+    mFixTitle = ""
+    ApplyValues chg
+    If left_.Count > 0 Then
+        SetStatus "Applied " & done.Count & " fix(es); " & left_.Count & " FAIL check(s) remain.", "#D29922"
+    Else
+        SetStatus "Applied " & done.Count & " fix(es) - no FAIL checks remain.", "#3FB950"
+    End If
 End Sub
 
 Private Sub FillTables(dsn As clsBasinDesign)

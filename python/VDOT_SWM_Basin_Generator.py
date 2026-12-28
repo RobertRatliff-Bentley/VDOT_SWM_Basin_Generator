@@ -974,9 +974,10 @@ ELEV_KEYS = ["z_bot", "z_bench", "z_pool", "z_wq", "z_des", "z_100", "z_riser", 
 #  Basin design engine
 # ==========================================================================
 class BasinDesign(object):
-    def __init__(self, p, ground=None):
+    def __init__(self, p, ground=None, light=False):
         self.p = dict(DEFAULTS)
         self.p.update(p)
+        self.light = light          # True = skip cut/fill (trial designs for fix suggestions)
         self.checks = []
         self.notes = []
         self.r = {}
@@ -1253,7 +1254,8 @@ class BasinDesign(object):
         self._drawdown()
         self._seepage()
         self._forebay()
-        self._volumes()
+        if not self.light:
+            self._volumes()
         self._buoyancy()
         self._checks()
 
@@ -3818,6 +3820,208 @@ def stage_conflicts(vals, z_out, z_top):
                     bad.setdefault(k, msg)
     return bad
 
+
+# ==========================================================================
+#  Fix suggestions for FAIL / WARN compliance checks. Every candidate is verified with a trial
+#  design: it is offered only if it clears the check (FAIL -> WARN/PASS, WARN -> PASS) without
+#  adding a FAIL anywhere else.
+# ==========================================================================
+_RANK = {FAIL: 2, WARN: 1}
+
+
+def _status_of(d, title):
+    for c in d.checks:
+        if c[1] == title:
+            return c[0]
+    return None
+
+
+def _spillway_sites(d):
+    """Spillway offsets (5 ft grid, both embankment sides) whose control section is in cut, nearest first."""
+    p, r = d.p, d.r
+    need = r["es_B"] + 2 * p["m_es"] * (d.z_top - d.z_sp) + 10.0
+    max_off = max(0.0, (r["es_edge_len"] - need) / 2.0)
+    n = int(max_off // 5.0)
+    sides = [p["es_side"]] + [s for s in ("+Y side", "-Y side") if s != p["es_side"]]
+    out = []
+    for si, side in enumerate(sides):
+        e = 2 if side.startswith("+") else 0
+        a, b = d.crest_cl[d.ea(e)], d.crest_cl[d.eb(e)]
+        d_e = v_unit((b[0] - a[0], b[1] - a[1], 0.0))
+        mid = lerp3(a, b, 0.5)
+        for k in range(-n, n + 1):
+            off = 5.0 * k
+            o = off * (-1.0 if e == 2 else 1.0)
+            cut = d.zg(mid[0] + d_e[0] * o, mid[1] + d_e[1] * o) - d.z_sp
+            if cut >= 0.25:
+                out.append((si, abs(off - p["es_offset"]), side, off, cut))
+    out.sort(key=lambda t: (t[0], t[1]))
+    return [(side, off, cut) for _, _, side, off, cut in out]
+
+
+def fix_candidates(d, title):
+    """Candidate input changes for a check, as groups of (label, changes); the first candidate in each
+    group that passes the trial is offered."""
+    p, r = d.p, d.r
+    low = p["z_pool"] if d.wet else d.z_out
+    groups = []
+
+    def one(label, **ch):
+        groups.append([(label, ch)])
+
+    def ladder(items):
+        items = list(items)
+        if items:
+            groups.append(items)
+
+    def bigger_barrels():
+        ladder(("Enlarge the barrel to %d in. RCP" % dia, {"barrel_d_in": float(dia)})
+               for dia in (24, 30, 36, 42, 48, 54, 60, 66, 72) if dia > p["barrel_d_in"] + 0.1)
+
+    t = title
+    if t == "Spillway in natural ground":
+        ladder(("Move the spillway to the %s, offset %+.0f ft (control section %.1f ft in cut)" % (side, off, cut),
+                {"es_side": side, "es_offset": off}) for side, off, cut in _spillway_sites(d)[:8])
+        one("Armour the spillway on fill: %s lining" % ES_LININGS[1], es_lining=ES_LININGS[1])
+    elif t == "Embankment freeboard":
+        one("Use the automatic top of embankment (Q100 WSEL + %.1f ft)" % r["fb_req"], z_top_override=0.0)
+    elif t in ("Interior side slope", "Exterior side slope"):
+        k = "m_in" if t.startswith("Interior") else "m_ex"
+        one("Flatten the slope to 3H:1V", **{k: 3.0})
+        if 2.0 - 1e-6 <= p[k] < 3.0 and not p["geotech_ok"]:
+            one("Keep %.1fH:1V with documented geotechnical approval" % p[k], geotech_ok=True)
+    elif t == "Embankment top width":
+        one("Widen the embankment top to 10 ft", top_w=10.0)
+    elif t == "Length : width ratio":
+        k = 1.5 * (1.0 + p["inlet_ratio"])                  # L / W at exactly 3:1
+        one("Lengthen the basin to %.0f ft (3:1)" % math.ceil(k * p["W"]), L=float(math.ceil(k * p["W"])))
+        one("Narrow the basin outlet end to %.0f ft (3:1)" % math.floor(p["L"] / k), W=float(math.floor(p["L"] / k)))
+    elif t == "Dry basin bottom slope":
+        s = 0.5 if p["s_bot"] < 0.5 else 2.0
+        one("Set the bottom slope to %.1f%%" % s, s_bot=s)
+    elif t == "Depth to primary outflow":
+        z = round(low + 3.0, 2)
+        if z >= p["z_wq"]:
+            one("Lower the riser crest to El. %.2f (3 ft above the %s)" % (z, "pool" if d.wet else "floor"), z_riser=z)
+    elif t == "Safety bench":
+        zb = round((r["z_inlet_floor"] + d.z_top) / 2.0 * 2.0) / 2.0
+        ladder([("Add a safety bench at El. %.2f" % p["z_bench"], {"bench": True}),
+                ("Add a safety bench at El. %.2f" % zb, {"bench": True, "z_bench": zb})])
+    elif t == "Embankment / foundation soils":
+        one("Mark ML / CL embankment soils as confirmed (geotechnical report)", soils_ok=True)
+    elif t == "Cutoff / core trench":
+        one("Provide a %.0f ft deep cutoff trench" % max(4.0, p["trench_d"]), trench=True, trench_d=max(4.0, p["trench_d"]))
+    elif t == "Seepage & slope stability analysis":
+        one("Mark the seepage / slope-stability analysis (FS >= 1.5) as documented", stability_ok=True)
+    elif t in ("Auxiliary spillway crest", "Auxiliary spillway head"):
+        one("Use the automatic crest El. %.2f (design WSEL + 1 ft)" % round(p["z_des"] + 1.0, 2), z_es_override=0.0)
+    elif t == "Auxiliary spillway width":
+        if math.isfinite(r.get("es_L_req", float("inf"))):
+            one("Use the required width (%.0f ft)" % max(p["es_min_w"], math.ceil(r["es_L_req"])), es_w_override=0.0)
+    elif t == "100-yr conveyance (no overtopping)":
+        one("Use the required auxiliary spillway width", es_w_override=0.0)
+        if not p["es_full_q100"]:
+            one("Size the auxiliary spillway for the full Q100", es_full_q100=True)
+        bigger_barrels()
+    elif t == "Spillway fits embankment side":
+        other = "-Y side" if p["es_side"].startswith("+") else "+Y side"
+        ladder([("Centre the spillway on the %s (offset 0)" % p["es_side"], {"es_offset": 0.0}),
+                ("Move the spillway to the centre of the %s" % other, {"es_side": other, "es_offset": 0.0})])
+    elif t == "Principal spillway (no auxiliary)":
+        one("Provide an emergency (auxiliary) spillway", es=True)
+        bigger_barrels()
+    elif t == "Riser crest":
+        z = round((p["z_wq"] + p["z_des"]) / 2.0, 2)
+        one("Set the riser crest to El. %.2f (between WQ and design WSEL)" % z, z_riser=z)
+    elif t == "Trash rack (Std. SWM-DR)":
+        one("Add the Std. SWM-DR trash rack", trash_rack=True)
+    elif t == "Barrel pipe material":
+        one("Use RCP with rubber gasket joints", pipe_mat=DEFAULTS["pipe_mat"])
+    elif t == "Concrete cradle":
+        one("Add the full-length concrete cradle", cradle=True)
+    elif t == "Anti-seep collars":
+        one("Use the required number of collars (%d)" % r["n_collars_req"], n_collars=0)
+    elif t == "Barrel invert at riser":
+        one("Set the barrel invert to the outlet floor El. %.2f" % d.z_out, inv_in=round(d.z_out, 2))
+    elif t == "Barrel outlet":
+        ladder(("Steepen the barrel to %.1f%%" % s, {"barrel_s": s})
+               for s in [0.5 * k for k in range(1, 11)] if s > p["barrel_s"] + 1e-6)
+        ladder(("Lower the barrel invert to El. %.2f" % (p["inv_in"] - 0.5 * k), {"inv_in": round(p["inv_in"] - 0.5 * k, 2)})
+               for k in range(1, 9))
+    elif t == "Riser flotation":
+        ladder(("Widen the riser base projection to %.1f ft" % (p["base_proj"] + 0.5 * k), {"base_proj": p["base_proj"] + 0.5 * k})
+               for k in range(1, 9))
+        ladder(("Thicken the riser base to %.1f ft" % (p["base_t"] + 0.5 * k), {"base_t": p["base_t"] + 0.5 * k})
+               for k in range(1, 5))
+    elif t == "WQV drawdown time":
+        ladder(("Reduce the WQ orifice to %.2f in." % o, {"wq_orifice_in": o})
+               for o in [p["wq_orifice_in"] - 0.25 * k for k in range(1, 20)] if o >= 0.5 - 1e-6)
+    elif t == "Permanent pool depth":
+        one("Set the permanent pool to El. %.2f (3 ft deep)" % (d.z_out + 3.0), z_pool=round(d.z_out + 3.0, 2))
+    elif t == "Sediment forebay":
+        if not p["forebay"]:
+            one("Add a sediment forebay", forebay=True)
+        else:
+            ladder(("Raise the forebay berm to %.1f ft" % (p["fb_berm_h"] + 0.5 * k), {"fb_berm_h": p["fb_berm_h"] + 0.5 * k})
+                   for k in range(1, 6))
+    elif t == "Corner radius":
+        one("Use the largest radius that fits (%.1f ft)" % (math.floor(r["corner_r"] * 10) / 10.0),
+            corner_r=math.floor(r["corner_r"] * 10) / 10.0)
+    elif t == "Existing ground source":
+        one("Use the planar (typed) ground values", ground_src=GROUND_SOURCES[0])
+    return groups
+
+
+def suggest_fixes(vals, ground, title, limit=4):
+    """Verified fixes for one check: [(label, changes, resulting status)], full fixes first."""
+    try:
+        base = BasinDesign(vals, ground, light=True)
+    except Exception:
+        return []
+    st0 = _status_of(base, title)
+    if st0 not in _RANK:
+        return []
+    nf0 = sum(1 for c in base.checks if c[0] == FAIL)
+    out = []
+    for grp in fix_candidates(base, title):
+        for label, ch in grp:
+            try:
+                d2 = BasinDesign(dict(vals, **ch), ground, light=True)
+            except Exception:
+                continue
+            st = _status_of(d2, title)
+            nf = sum(1 for c in d2.checks if c[0] == FAIL)
+            if _RANK.get(st, 0) < _RANK[st0] and nf <= nf0 - (1 if st0 == FAIL else 0):
+                out.append((label, ch, st if st in (WARN, PASS) else PASS))
+                break
+        if len(out) >= limit:
+            break
+    out.sort(key=lambda f: _RANK.get(f[2], 0))
+    return out
+
+
+def auto_fix(vals, ground, max_steps=15):
+    """Apply the best verified fix to each FAIL in turn. Returns (new inputs, applied labels, FAILs left)."""
+    vals = dict(vals)
+    done, tried = [], set()
+    for _ in range(max_steps):
+        try:
+            d = BasinDesign(vals, ground, light=True)
+        except Exception:
+            break
+        fails = [c[1] for c in d.checks if c[0] == FAIL and c[1] not in tried]
+        if not fails:
+            break
+        tried.add(fails[0])
+        fx = suggest_fixes(vals, ground, fails[0], limit=1)
+        if fx:
+            vals.update(fx[0][1])
+            done.append(fx[0][0])
+    try:
+        left = [c[1] for c in BasinDesign(vals, ground, light=True).checks if c[0] == FAIL]
+    except Exception:
+        left = []
+    return vals, done, left
 def logo_pixmap(w, h=None, dpr=1.0):
     """Render the title logo (VDOT_logo.svg/.png beside the script if present, else LOGO_SVG)
     centred in a w x h pixmap, aspect ratio preserved. Returns None on failure."""
@@ -4889,6 +5093,7 @@ class MainWindow(QWidget):
         self.compliance.setOpenLinks(False)
         self.compliance.anchorClicked.connect(self._compliance_link)
         self._cfilter = None
+        self._fixes, self._fixes_vals = {}, None      # check title -> verified fix suggestions (for _fixes_vals)
         right.addTab(self.compliance, "Compliance")
         self.summary = QTableWidget(0, 2)
         self.summary.setHorizontalHeaderLabels(["Item", "Value"])
@@ -5409,6 +5614,8 @@ class MainWindow(QWidget):
             self.tblprev.set_design(None)
             return
         self.design = d
+        if vals != self._fixes_vals:
+            self._fixes = {}
         self._invalid = stage_conflicts(vals, d.z_out, d.z_top)
         self._restyle_inputs()
         self.b_gen.setEnabled(HAVE_MSTN)
@@ -5439,6 +5646,11 @@ class MainWindow(QWidget):
                         "<a href='filter:all' style='color:%s;'>Show all %d</a></p>" % (tc("#C9D1D9"), n, flt, link, len(d.checks)))
         else:
             html.append("<p style='margin:0 0 8px 0; color:%s; font-size:8.5pt;'>Click a check to jump to its input.</p>" % tc("#6E7681"))
+        nfail = sum(1 for c in d.checks if c[0] == FAIL)
+        if nfail:
+            html.append("<p style='margin:0 0 8px 0;'><a href='fixall' style='color:%s; font-weight:600;'>\u2728 Fix all %d FAIL check(s)\u2026</a>"
+                        "<span style='color:%s; font-size:8.5pt;'> &nbsp;applies the first verified suggestion for each</span></p>"
+                        % (link, nfail, tc("#6E7681")))
         for i, (s, title, detail, ref) in sorted(enumerate(d.checks), key=lambda ic: (order[ic[1][0]], ic[0])):
             if flt and s != flt:
                 continue
@@ -5446,12 +5658,27 @@ class MainWindow(QWidget):
             key = check_key(title)
             head = ("<a href='chk:%d' style='color:%s; font-weight:600; text-decoration:none;'>%s \u203A</a>" % (i, tc("#F0F6FC"), title)
                     if key else "<span style='color:%s; font-weight:600;'>%s</span>" % (tc("#F0F6FC"), title))
+            fix = ""
+            if s in (FAIL, WARN):
+                fx = self._fixes.get(title)
+                if fx is None:
+                    fix = "<br><a href='fix:%d' style='color:%s;'>\U0001F527 Suggest fixes</a>" % (i, link)
+                elif not fx:
+                    fix = "<br><span style='color:%s;'>No automatic fix found - adjust the input manually.</span>" % tc("#8B949E")
+                else:
+                    rows = []
+                    for j, (label, ch, st2) in enumerate(fx):
+                        c2 = tc(STATUS_COLORS[st2][0])
+                        rows.append("&nbsp;&nbsp;<a href='apply:%d:%d' style='color:%s; font-weight:600;'>Apply</a> &nbsp;%s "
+                                    "<span style='color:%s; font-size:8.5pt;'>(\u2192 %s)</span>" % (i, j, link, label, c2, st2))
+                    fix = ("<br><span style='color:%s; font-size:8.5pt;'>Suggested fixes (verified):</span><br>" % tc("#8B949E")
+                           + "<br>".join(rows))
             html.append(
                 "<table width='100%%' cellspacing='0' cellpadding='6' style='background:%s; margin-bottom:6px; border-left:3px solid %s;'>"
                 "<tr><td width='58' valign='top'><span style='color:%s; font-weight:700;'>%s</span></td>"
                 "<td>%s<br>"
-                "<span style='color:%s;'>%s</span><br><span style='color:%s; font-size:8.5pt;'>%s</span></td></tr></table>"
-                % (tc("#161B22"), fg, fg, s, head, tc("#C9D1D9"), detail, tc("#6E7681"), ref))
+                "<span style='color:%s;'>%s</span><br><span style='color:%s; font-size:8.5pt;'>%s</span>%s</td></tr></table>"
+                % (tc("#161B22"), fg, fg, s, head, tc("#C9D1D9"), detail, tc("#6E7681"), ref, fix))
         html.append("<p style='color:" + tc("#6E7681") + "; font-size:8.5pt;'>Concept-level checks. Final design requires reservoir routing, "
                     "seepage / slope-stability analysis, structural design and approval by VDOT / DEQ.</p></div>")
         sb = self.compliance.verticalScrollBar()
@@ -5470,6 +5697,38 @@ class MainWindow(QWidget):
         u = url.toString()
         if u == "filter:all":
             self.show_compliance(None)
+        elif u == "fixall" and self.design is not None:
+            self._fix_all()
+        elif u.startswith("fix:") and self.design is not None:
+            try:
+                title = self.design.checks[int(u[4:])][1]
+            except (ValueError, IndexError):
+                return
+            vals = self.values()
+            self.status.setText("Testing fixes for \u201C%s\u201D\u2026" % title)
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                QApplication.processEvents()
+                fx = suggest_fixes(vals, self.tin, title)
+            finally:
+                QApplication.restoreOverrideCursor()
+            if vals != self._fixes_vals:
+                self._fixes = {}
+            self._fixes_vals = vals
+            self._fixes[title] = fx
+            self._fill_compliance(self.design)
+            self.status.setText("%d verified fix(es) for \u201C%s\u201D - click Apply to use one." % (len(fx), title)
+                                if fx else "No automatic fix found for \u201C%s\u201D." % title)
+        elif u.startswith("apply:") and self.design is not None:
+            try:
+                i, j = (int(x) for x in u[6:].split(":"))
+                title = self.design.checks[i][1]
+                label, ch, st2 = self._fixes[title][j]
+            except (ValueError, IndexError, KeyError):
+                return
+            self.apply_values(ch)
+            self.status.setText("Applied fix: %s  (%s \u2192 %s)" % (label, title, st2))
+            self._scol(self.status, "#3FB950")
         elif u.startswith("chk:") and self.design is not None:
             try:
                 title = self.design.checks[int(u[4:])][1]
@@ -5478,6 +5737,28 @@ class MainWindow(QWidget):
             key = check_key(title)
             if key:
                 self.focus_input(key)
+
+    def _fix_all(self):
+        vals = self.values()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self.status.setText("Testing fixes for all FAIL checks\u2026")
+            QApplication.processEvents()
+            new, done, left = auto_fix(vals, self.tin)
+        finally:
+            QApplication.restoreOverrideCursor()
+        ch = {k: v for k, v in new.items() if vals.get(k) != v}
+        if not ch:
+            QMessageBox.information(self, APP_TITLE, "No automatic fixes were found for the FAIL checks.")
+            return
+        msg = "Apply these %d verified fix(es)?\n\n\u2022 %s" % (len(done), "\n\u2022 ".join(done))
+        if left:
+            msg += "\n\nStill failing afterwards (fix manually):\n\u2022 %s" % "\n\u2022 ".join(left)
+        if QMessageBox.question(self, APP_TITLE, msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+            return
+        self.apply_values(ch)
+        self.status.setText("Applied %d fix(es)%s." % (len(done), ("; %d FAIL check(s) remain" % len(left)) if left else " - no FAIL checks remain"))
+        self._scol(self.status, "#3FB950" if not left else "#D29922")
 
     def focus_input(self, key):
         """Switch to the input tab holding the widget, scroll it into view, focus it and flash its border."""

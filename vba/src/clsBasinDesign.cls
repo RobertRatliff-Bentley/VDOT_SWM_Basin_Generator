@@ -59,7 +59,8 @@ Public inv_out As Double
 ' Set before Init: plan rings only (R0, R_top_in, crest_out, toe); skips hydraulics/storage/checks.
 ' Used by the Dimensions-tab solver, which only measures ring bounding boxes.
 Public GeomOnly As Boolean
-
+' Set before Init: skip cut/fill volumes (trial designs for compliance fix suggestions).
+Public Light As Boolean
 ' ---- private state
 Private mC As Double, mS As Double
 Private mX0 As Double, mY0 As Double, mZeg As Double, mGx As Double, mGy As Double, mTinOn As Boolean  ' zg() caches
@@ -628,7 +629,7 @@ Private Sub Compute()
     Drawdown
     Seepage
     Forebay
-    Volumes
+    If Not Light Then Volumes
     Buoyancy
     DoChecks
 End Sub

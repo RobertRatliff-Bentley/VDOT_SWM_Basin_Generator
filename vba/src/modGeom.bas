@@ -412,6 +412,17 @@ Private Sub OffLine(poly As Variant, ByVal i As Long, ByVal n As Long, ByVal dis
     bx = poly(i2)(0): by_ = poly(i2)(1)
     dx = bx - ax: dy = by_ - ay
     ln = Hypot(dx, dy)
+    If ln < 0.000000001 Then
+        ' duplicate vertex: borrow the direction of the next non-degenerate edge
+        Dim j As Long, k As Long
+        For j = 1 To n - 1
+            k = (i2 + j) Mod n
+            dx = poly(k)(0) - bx: dy = poly(k)(1) - by_
+            ln = Hypot(dx, dy)
+            If ln >= 0.000000001 Then Exit For
+        Next j
+        If ln < 0.000000001 Then dx = 1#: dy = 0#: ln = 1#
+    End If
     ux = dx / ln: uy = dy / ln
     nx = uy: ny = -ux
     If slopeMode Then
@@ -423,6 +434,7 @@ Private Sub OffLine(poly As Variant, ByVal i As Long, ByVal n As Long, ByVal dis
     px = ax + nx * da: py = ay + ny * da
     qx = bx + nx * db: qy = by_ + ny * db
     ddx = qx - px: ddy = qy - py
+    If Hypot(ddx, ddy) < 0.000000001 Then ddx = ux: ddy = uy
 End Sub
 
 Private Function OffVertex(ByVal lpx As Double, ByVal lpy As Double, ByVal ldx As Double, ByVal ldy As Double, _

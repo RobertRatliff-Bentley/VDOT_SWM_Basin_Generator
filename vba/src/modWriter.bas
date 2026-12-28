@@ -21,6 +21,7 @@ Public W_ItemData As Object         ' Scripting.Dictionary of basin-wide values;
 Public W_WaterData As Object        ' level -> Dictionary of values for the water / trench item types
 Public W_ItemErrors As Long
 Public W_ItemOk As Long
+Public W_LastItemError As String   ' first item-type failure (tooltip of the status line)
 Public W_LastError As String        ' message when W_Init returns False
 Public W_LastPickKind As String     ' "shape" or "point" - the pick tool that was started last
 
@@ -91,6 +92,7 @@ Public Function W_Init(unitName As String) As Boolean
     Set W_WaterData = Nothing
     W_ItemErrors = 0
     W_ItemOk = 0
+    W_LastItemError = ""
     mInit = True
     W_Init = True
     Exit Function
@@ -323,7 +325,13 @@ Private Sub wrAttachTyped(ByVal el As Element, ByVal tname As String, props As V
     W_ItemOk = W_ItemOk + 1
     Exit Sub
 Failed:
+    wrItemFailed tname
+End Sub
+
+' Count an item-type failure and keep the first message for troubleshooting.
+Private Sub wrItemFailed(ByVal tname As String)
     W_ItemErrors = W_ItemErrors + 1
+    If Len(W_LastItemError) = 0 Then W_LastItemError = tname & ": " & Err.Description & " (#" & CStr(Err.Number) & ")"
 End Sub
 
 ' Water-surface / trench item: only that element's own values.
@@ -386,7 +394,7 @@ Private Sub wrAttachItem(ByVal el As Element, ByVal component As String, ByVal l
     W_ItemOk = W_ItemOk + 1
     Exit Sub
 Failed:
-    W_ItemErrors = W_ItemErrors + 1
+    wrItemFailed ITEM_TYPE
 End Sub
 
 ' ==========================================================================
@@ -1268,9 +1276,10 @@ Public Sub StartPickShape()
     ShowPrompt "Identify closed AOI shape for SWM basin"
 End Sub
 
-Public Sub StartPickPoint(prompt)
+Public Sub StartPickPoint(prompt, Optional cmdName As String = "SWM Basin: calculation table")
     W_LastPickKind = "point"
     Set mPickPoint = New clsPickPoint
     mPickPoint.PromptText = CStr(prompt)
+    mPickPoint.CommandName = cmdName
     CommandState.StartPrimitive mPickPoint, False
 End Sub

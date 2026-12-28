@@ -23,6 +23,7 @@ Private Declare PtrSafe Function ReleaseDC Lib "user32" (ByVal hWnd As LongPtr, 
 Private Declare PtrSafe Function GetDeviceCaps Lib "gdi32" (ByVal hdc As LongPtr, ByVal nIndex As Long) As Long
 Private Declare PtrSafe Function GetSystemMetrics Lib "user32" (ByVal nIndex As Long) As Long
 Private Declare PtrSafe Function GetSaveFileNameW Lib "comdlg32.dll" (ByRef ofn As OPENFILENAMEW) As Long
+Private Declare PtrSafe Function GetOpenFileNameW Lib "comdlg32.dll" (ByRef ofn As OPENFILENAMEW) As Long
 Private Declare PtrSafe Function ShellExecuteW Lib "shell32.dll" (ByVal hWnd As LongPtr, ByVal lpOperation As LongPtr, _
     ByVal lpFile As LongPtr, ByVal lpParameters As LongPtr, ByVal lpDirectory As LongPtr, ByVal nShowCmd As Long) As LongPtr
 
@@ -168,7 +169,6 @@ Private btnGen As Object
 Private btnClose As Object
 Private btnPick As Object
 Private lblTinInfo As Object
-Private frHidden As Object
 Private btnLvlOn As Object
 Private btnLvlOff As Object
 Private lblDimHint As Object
@@ -193,6 +193,20 @@ Private mDimRows As Collection        ' Array(label, txtL, keyL, txtW, keyW)
 Private mCompRows As Collection       ' sorted check arrays
 Private mCompSt As String             ' status of the selected compliance row ("" = none)
 Private mDimSel As Long               ' selected row of the dimensions list (-1 = none)
+Private mHistLbl As Collection        ' "Basin" / "Table" for each mHistory entry
+Private mCompFilter As String         ' compliance status filter from a header chip ("" = all)
+Private mInvalid As Object            ' key -> reason (elevations out of order)
+Private mTips As Object               ' key -> original tooltip
+Private mFlashKey As String           ' input highlighted after a compliance jump
+Private mFlashUntil As Single
+Private lblCompFilter As Object
+Private btnCompAll As Object
+Private btnOrigin As Object
+Private mRPW As Double
+Private mRPH As Double
+Private mJs As String                 ' JSON parser text / position
+Private mJp As Long
+Private Const AUTO_KEYS As String = "|z_top_override|z_es_override|es_w_override|n_collars|"
 
 ' ==========================================================================
 '  Lifecycle
@@ -218,6 +232,9 @@ Private Sub UserForm_Initialize()
     Set mZB = New Collection
     Set mDimRows = New Collection
     Set mCompRows = New Collection
+    Set mHistLbl = New Collection
+    Set mInvalid = CreateObject("Scripting.Dictionary")
+    Set mTips = CreateObject("Scripting.Dictionary")
     Set mW = CreateObject("Scripting.Dictionary")
     Set mSpinCtl = CreateObject("Scripting.Dictionary")
     Set mSpec = CreateObject("Scripting.Dictionary")
@@ -256,13 +273,13 @@ Private Sub UserForm_Initialize()
     BuildOptionsTab
     BuildRight
     BuildFooter
-    BuildHidden
 
     mBuilt = True
     LayoutAll
     ReadLevelDisplay
     RenderLogoImg
     ApplyThemeColors
+    UpdateUndoBtn
     mLoading = False
     Recompute
 End Sub
@@ -373,6 +390,13 @@ End Sub
 ' Timer callback (modMain.SWM_TimerProc): run the coalesced recompute / render.
 Public Sub OnIdleTimer()
     If Not mBuilt Or mClosing Then Exit Sub
+    If Len(mFlashKey) > 0 Then
+        If Timer >= mFlashUntil Or Timer + 5 < mFlashUntil Then
+            ClearFlash
+        Else
+            modMain.SWM_Schedule CLng((mFlashUntil - Timer) * 1000) + 30, 100000
+        End If
+    End If
     If mBusy Or mLoading Then
         modMain.SWM_Schedule 120
         Exit Sub
@@ -707,6 +731,7 @@ Private Sub AddSpin(parent As Object, ByVal key As String, ByVal kind As String,
     v = lo
     If mDefs.Exists(key) Then v = CDbl(mDefs.Item(key))
     mW.Add key, tb
+    mTips.Item(key) = tip
     mSpinCtl.Add key, sp
     SetNum key, v
     Hook tb, "txt:" & key
@@ -859,6 +884,8 @@ Private Function NewChip(ByVal st As String) As Object
     c.Width = 64
     c.Height = 18
     Fnt c, 10, True
+    c.ControlTipText = "Show only " & st & " checks"
+    Hook c, "chip:" & st
     Reg c, "chip", st
     Set NewChip = c
 End Function
@@ -890,25 +917,8 @@ Private Sub BuildLeft()
     BuildTabBar 0, caps
 End Sub
 
-' Location inputs are set automatically by the AOI pick; kept (hidden) because the design still reads them.
-Private Sub BuildHidden()
-    Set frHidden = Me.Controls.Add("Forms.Frame.1", NextCtlName())
-    frHidden.Left = 0
-    frHidden.Top = 0
-    frHidden.Width = GRP_W + 20
-    frHidden.Height = 200
-    frHidden.Visible = False
-    Set mPage = frHidden
-    mPageY = 0
-    BeginGroup "Location"
-    RowDSpin "Basin origin X", "x0", -100000000#, 100000000#, 3, 10, "ft"
-    RowDSpin "Basin origin Y", "y0", -100000000#, 100000000#, 3, 10, "ft"
-    RowDSpin "Flow axis rotation", "rotation", -360, 360, 2, 5, ChrW(&HB0)
-    RowCombo "Design-file units", "units", UNIT_CHOICES()
-    EndGroup
-End Sub
-
 Private Sub BuildSiteTab()
+    Dim b As Object
     BeginPage 0
     BeginGroup "Existing ground from contours (TIN)"
     RowCombo "Ground source", "ground_src", GROUND_SOURCES(), _
@@ -930,10 +940,30 @@ Private Sub BuildSiteTab()
     Set lblTinInfo = NewLabel(mGrp, "No contours loaded.", FLD_X, mGrpY, FLD_W, 60, "", 10, False, 1, True, "tininfo")
     mGrpY = mGrpY + 60 + ROW_GAP
     EndGroup
+    BeginGroup "Placement and units"
+    RowDSpin "Basin origin X", "x0", -100000000#, 100000000#, 3, 10, "ft", "Set automatically by the AOI pick; edit to nudge"
+    RowDSpin "Basin origin Y", "y0", -100000000#, 100000000#, 3, 10, "ft"
+    RowDSpin "Flow axis rotation", "rotation", -360, 360, 2, 5, ChrW(&HB0), "Direction of local +X (toward the dam / outlet)"
+    RowCombo "Design-file units", "units", UNIT_CHOICES()
+    Set btnOrigin = NewButton(mGrp, ChrW(&H2316) & "  Pick Origin Point", FLD_X, mGrpY, FLD_W, 26, "btn:origin", "btn")
+    Fnt btnOrigin, 10, True, "Segoe UI Symbol"
+    btnOrigin.ControlTipText = "Click a point in a MicroStation view to place the basin origin (outlet-end centre of the floor). " & _
+                               "No AOI shape is needed; reset cancels."
+    mGrpY = mGrpY + 26 + ROW_GAP
+    EndGroup
     BeginGroup "Existing ground (planar)"
     RowDSpin "Ground El. at basin centre", "z_eg", -1000, 30000, 2, 0.5, "ft"
     RowDSpin "Ground slope toward outlet", "gx", -30, 30, 2, 0.5, "%", "Positive = ground falls toward the dam / outlet"
     RowDSpin "Cross slope (falls to +Y)", "gy", -30, 30, 2, 0.5, "%"
+    EndGroup
+    BeginGroup "Design file"
+    Set b = NewButton(mGrp, "Save Design" & ChrW(&H2026), LBL_X, mGrpY, 118, 26, "btn:save", "btn")
+    b.ControlTipText = "Save every input on all tabs to a .json design file"
+    Set b = NewButton(mGrp, "Load Design" & ChrW(&H2026), LBL_X + 124, mGrpY, 118, 26, "btn:load", "btn")
+    b.ControlTipText = "Load inputs from a .json design file (contours / TIN are not stored - pick the AOI again)"
+    Set b = NewButton(mGrp, "Reset Defaults", LBL_X + 248, mGrpY, 118, 26, "btn:reset", "btn")
+    b.ControlTipText = "Return every input to its default value"
+    mGrpY = mGrpY + 26 + ROW_GAP
     EndGroup
     EndPage
 End Sub
@@ -1236,6 +1266,11 @@ Private Sub BuildCompPage(pg As Object)
         Set lblCompHdr(i) = NewHdr(pg, CStr(caps(i)))
     Next i
     Set lstComp = NewList(pg, 4, "lst:comp")
+    lstComp.ControlTipText = "Double-click a check to jump to its input"
+    Set lblCompFilter = NewLabel(pg, "", 0, 0, 200, 16, "#C9D1D9", 10, False, 1, False)
+    lblCompFilter.Visible = False
+    Set btnCompAll = NewButton(pg, "Show all", 0, 0, 100, 20, "btn:compall", "btn")
+    btnCompAll.Visible = False
     Set lblCompDetail = NewLabel(pg, "", 0, 0, 200, 60, "", 10, False, 1, True, "compdetail")
     Set lblCompNote = NewLabel(pg, "Concept-level checks. Final design requires reservoir routing, seepage / slope-stability " & _
         "analysis, structural design and approval by VDOT / DEQ.", 0, 0, 200, 26, "#6E7681", 8.5, False, 1, True)
@@ -1251,7 +1286,7 @@ Private Sub BuildFooter()
     Set btnTbl = NewButton(Me, ChrW(&H25A6) & "  Place Calc Table", 0, 0, 128, FOOT_H, "btn:tbl", "btn")
     Fnt btnTbl, 10, True, "Segoe UI Symbol"
     btnTbl.ControlTipText = "Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)"
-    Set btnUndo = NewButton(Me, "Remove Last", 0, 0, 90, FOOT_H, "btn:undo", "danger")
+    Set btnUndo = NewButton(Me, "Remove Last", 0, 0, 128, FOOT_H, "btn:undo", "danger")
     btnUndo.ControlTipText = "Remove the last basin or calculation table that was placed"
     Set btnGen = NewButton(Me, "Generate 3D Basin", 0, 0, 126, FOOT_H, "btn:gen", "primary")
     Set btnClose = NewButton(Me, "Close", 0, 0, 64, FOOT_H, "btn:close", "btn")
@@ -1467,19 +1502,9 @@ Private Sub LayoutRight(ByVal pw As Double, ByVal ph As Double)
     txtDimW.Left = sx + 76: txtDimW.Top = y: txtDimW.Width = 90
     y = y + ROW_H + 6
     btnDimApply.Left = sx + 76: btnDimApply.Top = y: btnDimApply.Width = 90
-    ' ---- Compliance
-    c0 = 46
-    c3 = Int((pw - 8) * 0.22)
-    c1 = Int((pw - 8) * 0.28)
-    c2 = (pw - 8) - c0 - c1 - c3 - 18
-    If c2 < 60 Then c2 = 60
-    PlaceHdrs lblCompHdr, Array(c0, c1, c2, c3 + 18), 4, 4
-    lh = ph - 22 - 4 - 64 - 30
-    If lh < 50 Then lh = 50
-    lstComp.Left = 4: lstComp.Top = 22: lstComp.Width = pw - 8: lstComp.Height = lh
-    lstComp.ColumnWidths = CStr(CLng(c0)) & " pt;" & CStr(CLng(c1)) & " pt;" & CStr(CLng(c2)) & " pt;" & CStr(CLng(c3)) & " pt"
-    lblCompDetail.Left = 4: lblCompDetail.Top = 22 + lh + 4: lblCompDetail.Width = pw - 8: lblCompDetail.Height = 62
-    lblCompNote.Left = 4: lblCompNote.Top = ph - 28: lblCompNote.Width = pw - 8: lblCompNote.Height = 26
+    mRPW = pw
+    mRPH = ph
+    LayoutComp
     ' ---- Summary
     c0 = Int((pw - 8) * 0.45)
     c1 = (pw - 8) - c0
@@ -1491,6 +1516,39 @@ Private Sub LayoutRight(ByVal pw As Double, ByVal ph As Double)
     PlaceHdrs lblStoreHdr, Array(c0, c0, (pw - 8) - 2 * c0), 4, 4
     lstStore.Left = 4: lstStore.Top = 22: lstStore.Width = pw - 8: lstStore.Height = ph - 26
     lstStore.ColumnWidths = CStr(CLng(c0)) & " pt;" & CStr(CLng(c0)) & " pt;" & CStr(CLng(c0 - 18)) & " pt"
+    Err.Clear
+End Sub
+
+Private Sub LayoutComp()
+    Dim pw As Double, ph As Double, c0 As Double, c1 As Double, c2 As Double, c3 As Double, lh As Double, y0 As Double
+    pw = mRPW
+    ph = mRPH
+    If pw <= 0 Or ph <= 0 Then Exit Sub
+    On Error Resume Next
+    y0 = 4
+    If Len(mCompFilter) > 0 Then
+        btnCompAll.Width = 100
+        btnCompAll.Height = 20
+        btnCompAll.Left = pw - 4 - btnCompAll.Width
+        btnCompAll.Top = 3
+        lblCompFilter.Left = 4
+        lblCompFilter.Top = 6
+        lblCompFilter.Width = Mx(60, btnCompAll.Left - 10)
+        lblCompFilter.Height = 16
+        y0 = 28
+    End If
+    c0 = 46
+    c3 = Int((pw - 8) * 0.22)
+    c1 = Int((pw - 8) * 0.28)
+    c2 = (pw - 8) - c0 - c1 - c3 - 18
+    If c2 < 60 Then c2 = 60
+    PlaceHdrs lblCompHdr, Array(c0, c1, c2, c3 + 18), 4, y0
+    lh = ph - (y0 + 18) - 4 - 64 - 30
+    If lh < 50 Then lh = 50
+    lstComp.Left = 4: lstComp.Top = y0 + 18: lstComp.Width = pw - 8: lstComp.Height = lh
+    lstComp.ColumnWidths = CStr(CLng(c0)) & " pt;" & CStr(CLng(c1)) & " pt;" & CStr(CLng(c2)) & " pt;" & CStr(CLng(c3)) & " pt"
+    lblCompDetail.Left = 4: lblCompDetail.Top = y0 + 18 + lh + 4: lblCompDetail.Width = pw - 8: lblCompDetail.Height = 62
+    lblCompNote.Left = 4: lblCompNote.Top = ph - 28: lblCompNote.Width = pw - 8: lblCompNote.Height = 26
     Err.Clear
 End Sub
 
@@ -1599,7 +1657,7 @@ Private Sub ApplyRole(ByVal ctl As Object, ByVal role As String, ByVal hx As Str
             ctl.ForeColor = TC("#E6EDF3")
         Case "danger"
             ctl.BackColor = TC("#21262D")
-            ctl.ForeColor = TC("#F85149")
+            If ctl.Enabled Then ctl.ForeColor = TC("#F85149") Else ctl.ForeColor = TC("#6E7681")
         Case "primary"
             StylePrimary ctl
         Case "list"
@@ -1621,7 +1679,8 @@ Private Sub ApplyRole(ByVal ctl As Object, ByVal role As String, ByVal hx As Str
     Err.Clear
 End Sub
 
-Private Sub StyleInput(ctl As Object)
+Private Sub StyleInput(ctl As Object, Optional ByVal key As String = "?")
+    Dim bc As String
     On Error Resume Next
     If ctl.Enabled Then
         ctl.BackColor = TC("#0D1117")
@@ -1630,9 +1689,123 @@ Private Sub StyleInput(ctl As Object)
         ctl.BackColor = TC("#161B22")
         ctl.ForeColor = TC("#6E7681")
     End If
-    ctl.BorderColor = TC("#30363D")
+    bc = "#30363D"
+    If Len(mFlashKey) > 0 Or mInvalid.Count > 0 Then
+        If key = "?" Then key = KeyOfCtl(ctl)
+        If Len(key) > 0 Then
+            If key = mFlashKey Then
+                bc = "#E87722"
+            ElseIf mInvalid.Exists(key) Then
+                bc = "#F85149"
+            End If
+        End If
+    End If
+    ctl.BorderColor = TC(bc)
     Err.Clear
 End Sub
+
+Private Function KeyOfCtl(ctl As Object) As String
+    Dim k As Variant
+    For Each k In mW.Keys
+        If mW.Item(k) Is ctl Then
+            KeyOfCtl = CStr(k)
+            Exit Function
+        End If
+    Next k
+End Function
+
+Private Sub RestyleKey(ByVal key As String)
+    Dim c As Object
+    If Not mW.Exists(key) Then Exit Sub
+    Set c = mW.Item(key)
+    If TypeName(c) = "CheckBox" Then
+        ApplyRole c, "check", ""
+        If key = mFlashKey Then c.ForeColor = TC("#E87722")
+    Else
+        StyleInput c, key
+    End If
+End Sub
+
+Private Sub ClearFlash()
+    Dim k As String
+    k = mFlashKey
+    mFlashKey = ""
+    If Len(k) > 0 Then RestyleKey k
+End Sub
+
+' Python _restyle_inputs: red border + warning tooltip on the inputs whose elevations are out of order.
+Private Sub SetInvalid(bad As Object)
+    Dim k As Variant, chg As Object, c As Object, tip As String
+    Set chg = CreateObject("Scripting.Dictionary")
+    For Each k In mInvalid.Keys
+        If Not bad.Exists(k) Then chg.Item(CStr(k)) = True
+    Next k
+    For Each k In bad.Keys
+        If Not mInvalid.Exists(k) Then
+            chg.Item(CStr(k)) = True
+        ElseIf CStr(mInvalid.Item(k)) <> CStr(bad.Item(k)) Then
+            chg.Item(CStr(k)) = True
+        End If
+    Next k
+    Set mInvalid = bad
+    For Each k In chg.Keys
+        If mW.Exists(k) Then
+            Set c = mW.Item(k)
+            tip = ""
+            If mTips.Exists(k) Then tip = CStr(mTips.Item(k))
+            If bad.Exists(k) Then
+                If Len(tip) > 0 Then
+                    tip = ChrW(&H26A0) & " " & CStr(bad.Item(k)) & vbLf & vbLf & tip
+                Else
+                    tip = ChrW(&H26A0) & " " & CStr(bad.Item(k))
+                End If
+            End If
+            c.ControlTipText = tip
+            If mSpinCtl.Exists(k) Then mSpinCtl.Item(k).ControlTipText = tip
+            RestyleKey CStr(k)
+        End If
+    Next k
+End Sub
+
+Private Sub AddBad(bad As Object, ByVal key As String, ByVal msg As String)
+    If Len(key) = 0 Then Exit Sub
+    If Not bad.Exists(key) Then bad.Item(key) = msg
+End Sub
+
+' Python stage_conflicts: floor <= pool (wet) < WQ <= design < Q100 < top.
+Private Function StageConflicts(vals As Object, ByVal zOut As Double, ByVal zTop As Double, ByVal topKnown As Boolean) As Object
+    Dim bad As Object, ks(0 To 6) As String, zs(0 To 6) As Double, ns(0 To 6) As String, n As Long, i As Long
+    Dim strict As Boolean, viol As Boolean, msg As String
+    Set bad = CreateObject("Scripting.Dictionary")
+    ks(0) = "z_bot": zs(0) = zOut: ns(0) = "Floor"
+    n = 1
+    If VBA.Left$(CStr(vals.Item("basin_type")), 3) = "Wet" Then
+        ks(n) = "z_pool": zs(n) = CDbl(vals.Item("z_pool")): ns(n) = "Permanent pool"
+        n = n + 1
+    End If
+    ks(n) = "z_wq": zs(n) = CDbl(vals.Item("z_wq")): ns(n) = "WQ WSEL"
+    n = n + 1
+    ks(n) = "z_des": zs(n) = CDbl(vals.Item("z_des")): ns(n) = "Design WSEL"
+    n = n + 1
+    ks(n) = "z_100": zs(n) = CDbl(vals.Item("z_100")): ns(n) = "100-yr WSEL"
+    n = n + 1
+    If topKnown Then
+        If CDbl(vals.Item("z_top_override")) > 0 Then ks(n) = "z_top_override" Else ks(n) = ""
+        zs(n) = zTop: ns(n) = "Top of embankment"
+        n = n + 1
+    End If
+    For i = 0 To n - 2
+        strict = Not ((ks(i) = "z_bot" And ks(i + 1) = "z_pool") Or (ks(i) = "z_wq" And ks(i + 1) = "z_des"))
+        If strict Then viol = (zs(i) >= zs(i + 1)) Else viol = (zs(i) > zs(i + 1))
+        If viol Then
+            If strict Then msg = "below" Else msg = "at or below"
+            msg = ns(i) & " " & F(zs(i), 2) & " must be " & msg & " " & ns(i + 1) & " " & F(zs(i + 1), 2)
+            AddBad bad, ks(i), msg
+            AddBad bad, ks(i + 1), msg
+        End If
+    Next i
+    Set StageConflicts = bad
+End Function
 
 Private Sub StylePrimary(ctl As Object)
     On Error Resume Next
@@ -1723,7 +1896,10 @@ Public Sub CtlEvent(ByVal k As String, ByVal ev As String)
                 End If
             ElseIf nm = "comp" Then
                 If ev = "Click" Then CompSelect
+                If ev = "DblClick" Then CompJump
             End If
+        Case "chip"
+            If ev = "Click" Then ChipClicked nm
         Case "tab"
             If ev = "Click" Then TabClicked nm
         Case "mp"
@@ -1802,6 +1978,13 @@ Private Sub ButtonClick(ByVal nm As String)
     Select Case nm
         Case "theme": ToggleTheme
         Case "pick": PickAoi
+        Case "origin": PickOrigin
+        Case "save": SaveDesign
+        Case "load": LoadDesign
+        Case "reset": ResetDefaults
+        Case "compall"
+            mCompFilter = ""
+            If Not mDesign Is Nothing Then FillCompliance mDesign
         Case "lvlon": ToggleLevels LEVELS_OFF(), True, True
         Case "lvloff": ToggleLevels LEVELS_OFF(), False, True
         Case "dimapply": DimApply
@@ -1871,6 +2054,11 @@ Private Function ParseNum(ByVal key As String, ByVal s As String, ByRef ok As Bo
     sp = mSpec.Item(key)
     sfx = CStr(sp(5))
     s = Trim$(s)
+    If IsAutoKey(key) And LCase$(s) = "auto" Then
+        ParseNum = CDbl(sp(1))
+        ok = True
+        Exit Function
+    End If
     If Len(sfx) > 0 Then
         If LCase$(VBA.Right$(s, Len(sfx))) = LCase$(sfx) Then s = Trim$(VBA.Left$(s, Len(s) - Len(sfx)))
     End If
@@ -1918,14 +2106,23 @@ Private Sub SetNum(ByVal key As String, ByVal v As Double)
     dec = CLng(sp(3))
     v = RoundN(v, dec)
     mVal.Item(key) = v
-    s = FmtNum(v, dec)
-    If Len(CStr(sp(5))) > 0 Then s = s & " " & CStr(sp(5))
+    If IsAutoKey(key) And v <= CDbl(sp(1)) Then
+        s = "Auto"
+    Else
+        s = FmtNum(v, dec)
+        If Len(CStr(sp(5))) > 0 Then s = s & " " & CStr(sp(5))
+    End If
     sv = mBlock
     mBlock = True
     mW.Item(key).Text = s
     mBlock = sv
     If mDirty.Exists(key) Then mDirty.Remove key
 End Sub
+
+' Python setSpecialValueText("Auto"): 0 = auto-computed.
+Private Function IsAutoKey(ByVal key As String) As Boolean
+    IsAutoKey = (InStr(1, AUTO_KEYS, "|" & key & "|") > 0)
+End Function
 
 Private Function GetNum(ByVal key As String) As Double
     GetNum = CDbl(mVal.Item(key))
@@ -2005,6 +2202,7 @@ Private Sub Recompute()
     dsn.Init vals, mTin
     On Error GoTo FillErr
     Set mDesign = dsn
+    SetInvalid StageConflicts(vals, dsn.z_out, dsn.z_top, True)
     SetEnabledBtn btnGen, True, "primary"
     SetEnabledBtn btnTbl, True, "btn"
     FillDims dsn
@@ -2033,6 +2231,7 @@ GeoErr:
 GeoFail:
     On Error Resume Next
     Set mDesign = Nothing
+    SetInvalid StageConflicts(vals, CDbl(vals.Item("z_bot")), CDbl(vals.Item("z_top_override")), CDbl(vals.Item("z_top_override")) > 0)
     SetStatus "Geometry error: " & emsg, "#F85149"
     SetEnabledBtn btnGen, False, "primary"
     SetEnabledBtn btnTbl, False, "btn"
@@ -2061,7 +2260,7 @@ Private Sub FillCompliance(dsn As clsBasinDesign)
     order = Array(ST_FAIL, ST_WARN, ST_PASS, ST_INFO)
     For oi = 0 To 3
         For Each c In dsn.Checks
-            If CStr(c(0)) = CStr(order(oi)) Then
+            If CStr(c(0)) = CStr(order(oi)) And (Len(mCompFilter) = 0 Or CStr(c(0)) = mCompFilter) Then
                 mCompRows.Add c
                 lstComp.AddItem CStr(c(0))
                 n = lstComp.ListCount - 1
@@ -2075,6 +2274,91 @@ Private Sub FillCompliance(dsn As clsBasinDesign)
         lstComp.ListIndex = 0
     End If
     CompSelect
+    If Len(mCompFilter) > 0 Then
+        lblCompFilter.Caption = "Showing " & CStr(lstComp.ListCount) & " " & mCompFilter & " check(s) only"
+        btnCompAll.Caption = "Show all " & CStr(dsn.Checks.Count)
+    End If
+    If lblCompFilter.Visible <> (Len(mCompFilter) > 0) Then
+        lblCompFilter.Visible = (Len(mCompFilter) > 0)
+        btnCompAll.Visible = (Len(mCompFilter) > 0)
+        LayoutComp
+    End If
+End Sub
+
+Private Sub ChipClicked(ByVal st As String)
+    If CommitPending() Or mRecalcPending Then Recompute
+    mCompFilter = st
+    If mpRight.Value <> 3 Then mpRight.Value = 3
+    StyleTabs 1
+    If Not mDesign Is Nothing Then FillCompliance mDesign
+End Sub
+
+Private Sub CompJump()
+    Dim i As Long, c As Variant, key As String
+    CompSelect
+    i = lstComp.ListIndex
+    If i < 0 Or i >= mCompRows.Count Then Exit Sub
+    c = mCompRows.Item(i + 1)
+    key = CheckKey(CStr(c(1)))
+    If Len(key) > 0 Then JumpToKey key
+End Sub
+
+' Python CHECK_KEYS: compliance title prefix -> input it jumps to (first match wins).
+Private Function CheckKey(ByVal title As String) As String
+    Dim t As Variant, i As Long, p As Long, pre As String
+    t = Split("100-yr conveyance=q100|Anti-seep collars=n_collars|Anti-vortex=anti_vortex|" & _
+        "Area of interest=ground_src|Existing ground source=ground_src|Ground coverage=aoi_buffer|" & _
+        "Auxiliary spillway crest=z_es_override|Auxiliary spillway head=z_es_override|" & _
+        "Auxiliary spillway width=es_w_override|Barrel invert=inv_in|Barrel outlet=barrel_s|" & _
+        "Barrel pipe material=pipe_mat|Bottom slope=s_bot|Dry basin bottom slope=s_bot|" & _
+        "Concrete cradle=cradle|Corner radius=corner_r|Cutoff=trench|" & _
+        "Depth to primary outflow=z_riser|Riser crest=z_riser|Embankment / foundation soils=soils_ok|" & _
+        "Embankment freeboard=z_top_override|Embankment height=z_top_override|" & _
+        "Embankment seepage design=seepage|Seepage control=seepage|Embankment top width=top_w|" & _
+        "Maintenance access=top_w|Length : width=L|Permanent pool depth=z_pool|Ponded depths=z_100|" & _
+        "Principal spillway (no auxiliary)=es|Principal spillway capacity=barrel_d_in|" & _
+        "Riser flotation=base_proj|Safety bench=bench|Safety fencing=m_in|Safety slope=m_in|" & _
+        "Interior side slope=m_in|Exterior side slope=m_ex|Sediment forebay=forebay|" & _
+        "Seepage & slope stability=stability_ok|Spillway fits=es_offset|Spillway in natural ground=es_side|" & _
+        "Stage order=z_wq|Trash rack (Std=trash_rack|Trash rack access=rack_mat|" & _
+        "Trash rack mounting=rack_mat|WQV drawdown=wq_orifice_in", "|")
+    For i = LBound(t) To UBound(t)
+        p = InStrRev(t(i), "=")
+        pre = VBA.Left$(t(i), p - 1)
+        If VBA.Left$(title, Len(pre)) = pre Then
+            CheckKey = VBA.Mid$(t(i), p + 1)
+            Exit Function
+        End If
+    Next i
+End Function
+
+' Open the input tab holding key, scroll to it, focus it and flash its border.
+Private Sub JumpToKey(ByVal key As String)
+    Dim c As Object, fr As Object, pg As Object, i As Long, idx As Long, st As Double, mx_ As Double
+    If Not mW.Exists(key) Then Exit Sub
+    On Error Resume Next
+    Set c = mW.Item(key)
+    Set fr = c.Parent
+    Set pg = fr.Parent
+    idx = -1
+    For i = 0 To 5
+        If mLeftFr(i).Name = pg.Name Then idx = i
+    Next i
+    If idx < 0 Then Exit Sub
+    If mpLeft.Value <> idx Then mpLeft.Value = idx
+    StyleTabs 0
+    st = fr.Top + c.Top - 40
+    mx_ = pg.ScrollHeight - mpLeft.Height
+    If st > mx_ Then st = mx_
+    If st < 0 Then st = 0
+    pg.ScrollTop = st
+    If c.Enabled Then c.SetFocus
+    If Len(mFlashKey) > 0 And mFlashKey <> key Then ClearFlash
+    mFlashKey = key
+    mFlashUntil = Timer + 1.6
+    RestyleKey key
+    modMain.SWM_Schedule 1700, 100000
+    Err.Clear
 End Sub
 
 Private Sub CompSelect()
@@ -2532,10 +2816,37 @@ PErr:
     Resume Next
 End Sub
 
+Private Sub PickOrigin()
+    Dim emsg As String
+    On Error GoTo OErr
+    If Not W_Init(CStr(GetValues().Item("units"))) Then Err.Raise vbObjectError + 519, , W_LastError
+    mPickMode = "origin"
+    StartPickPoint "SWM basin: enter origin point (reset to cancel)", "SWM Basin: origin point"
+    On Error GoTo 0
+    SetStatus "Click the basin origin (outlet-end floor centre) in a view (reset to cancel)" & ChrW(&H2026), "#39C5CF"
+    Exit Sub
+OErr:
+    emsg = Err.Description
+    Resume OFail
+OFail:
+    mPickMode = ""
+    SetStatus "Could not start the point tool: " & emsg, "#F85149"
+End Sub
+
 ' Called by clsPickPoint with the data point (master units).
 Public Sub OnPointPicked(ByVal x As Double, ByVal y As Double, ByVal z As Double)
+    Dim md As String
+    md = mPickMode
     mPickMode = ""
     If Not mBuilt Then Exit Sub
+    If md = "origin" Then
+        CommitPending
+        SetNum "x0", x
+        SetNum "y0", y
+        Recompute
+        SetStatus "Basin origin set to X " & F(x, 3) & ", Y " & F(y, 3) & ".", "#3FB950"
+        Exit Sub
+    End If
     WriteTable True, x, y
 End Sub
 
@@ -2548,6 +2859,8 @@ Public Sub OnPickFailed(ByVal msg As String)
     If Not mBuilt Then Exit Sub
     If md = "table" Then
         WriteTable False, 0#, 0#
+    ElseIf md = "origin" Then
+        SetStatus "Origin pick cancelled.", "#8B949E"
     Else
         PickFailed msg
     End If
@@ -2735,6 +3048,8 @@ Private Sub DoGenerate()
         Next i
     End If
     mHistory.Add ids
+    mHistLbl.Add "Basin"
+    UpdateUndoBtn
     nOff = 0
     If CBool(dsn.P.Item("levels_off")) Then
         offB = False
@@ -2761,6 +3076,9 @@ Private Sub DoGenerate()
     End If
     SetStatus "Created " & CStr(ids.Count) & " elements (" & CStr(nf) & " faces) on HYD_SWM_* levels (ByLevel), graphic group " & _
               CStr(gg) & extra & ".", IIf(W_ItemErrors = 0, "#3FB950", "#D29922")
+    If W_ItemErrors > 0 And Len(W_LastItemError) > 0 Then
+        lblStatus.ControlTipText = CStr(W_ItemErrors) & " item type attachment(s) failed. First error: " & W_LastItemError
+    End If
     SetBusy False
     On Error Resume Next
     ShowMessage "VDOT SWM basin created: " & CStr(ids.Count) & " elements", "", msdMessageCenterPriorityInfo, False
@@ -2826,6 +3144,8 @@ Private Sub WriteTable(ByVal picked As Boolean, ByVal px As Double, ByVal py As 
     gg = NowGG(1)
     Set ids = W_WriteTable(prims, px, py, z0, h, gg)
     mHistory.Add ids
+    mHistLbl.Add "Table"
+    UpdateUndoBtn
     SetBusy False
     SetStatus "Calculation table placed: " & CStr(ids.Count) & " elements, " & F(wd * h, 0) & " x " & F(hd * h, 0) & _
               " ft on level " & TBL_LEVEL & " (graphic group " & CStr(gg) & ").", "#3FB950"
@@ -2847,24 +3167,51 @@ End Sub
 '  Remove last placement (Python remove_last)
 ' ==========================================================================
 Private Sub RemoveLast()
-    Dim ids As Collection, n As Long, unitS As String, emsg As String
+    Dim ids As Collection, n As Long, unitS As String, emsg As String, lbl As String
     If mHistory.Count = 0 Then
-        SetStatus "Nothing to remove.", mStatusHex
+        SetStatus "Nothing to remove.", "#8B949E"
+        UpdateUndoBtn
         Exit Sub
     End If
     Set ids = mHistory.Item(mHistory.Count)
+    If LastHistLbl() = "Basin" Then lbl = "basin" Else lbl = "calculation table"
+    If MsgBox("Remove the last placed " & lbl & " (" & CStr(ids.Count) & " elements)?", _
+              vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then Exit Sub
     mHistory.Remove mHistory.Count
+    If mHistLbl.Count > mHistory.Count Then mHistLbl.Remove mHistLbl.Count
+    UpdateUndoBtn
     On Error GoTo RErr
     unitS = CStr(GetValues().Item("units"))
     If Not W_Init(unitS) Then Err.Raise vbObjectError + 518, , W_LastError
     n = W_Delete(ids)
-    SetStatus "Removed " & CStr(n) & " elements of the last placement.", mStatusHex
+    SetStatus "Removed the last " & lbl & " (" & CStr(n) & " elements).", "#8B949E"
     Exit Sub
 RErr:
     emsg = Err.Description
     Resume RFail
 RFail:
     SetStatus "Remove failed: " & emsg, "#F85149"
+End Sub
+
+Private Function LastHistLbl() As String
+    LastHistLbl = "Basin"
+    If mHistory.Count > 0 And mHistLbl.Count >= mHistory.Count Then LastHistLbl = CStr(mHistLbl.Item(mHistory.Count))
+End Function
+
+' Python _update_undo: "Remove Last (Basin)" / "(Table)", disabled when nothing was placed.
+Private Sub UpdateUndoBtn()
+    Dim what As String
+    If btnUndo Is Nothing Then Exit Sub
+    If mHistory.Count > 0 Then
+        what = LastHistLbl()
+        btnUndo.Caption = "Remove Last (" & what & ")"
+        btnUndo.ControlTipText = "Delete the " & IIf(what = "Basin", "basin", "calculation table") & " placed last (" & _
+                                 CStr(mHistory.Count) & " placement(s) can be removed)"
+    Else
+        btnUndo.Caption = "Remove Last"
+        btnUndo.ControlTipText = "Nothing placed yet in this session"
+    End If
+    SetEnabledBtn btnUndo, mHistory.Count > 0, "danger"
 End Sub
 
 ' ==========================================================================
@@ -2892,7 +3239,8 @@ Private Function PyStr(v As Variant) As String
     End Select
 End Function
 
-Private Function SaveFileDlg(ByVal title As String, ByVal defName As String, ByVal filt As String) As String
+Private Function SaveFileDlg(ByVal title As String, ByVal defName As String, ByVal filt As String, _
+                             Optional ByVal initDir As String = "") As String
     Dim ofn As OPENFILENAMEW, buf As String, flt As String, n As Long, ttl As String, dext As String
     buf = defName & String$(1024 - Len(defName), vbNullChar)
     flt = Replace(filt, "|", vbNullChar) & vbNullChar & vbNullChar
@@ -2906,11 +3254,47 @@ Private Function SaveFileDlg(ByVal title As String, ByVal defName As String, ByV
     dext = Mid$(defName, InStrRev(defName, ".") + 1)
     ofn.lpstrTitle = StrPtr(ttl)
     ofn.lpstrDefExt = StrPtr(dext)
+    If Len(initDir) > 0 Then ofn.lpstrInitialDir = StrPtr(initDir)
     ofn.Flags = &H2 Or &H4 Or &H8 Or &H800
     If GetSaveFileNameW(ofn) = 0 Then Exit Function
     n = InStr(1, buf, vbNullChar)
     If n > 0 Then buf = VBA.Left$(buf, n - 1)
     SaveFileDlg = buf
+End Function
+
+Private Function OpenFileDlg(ByVal title As String, ByVal filt As String, Optional ByVal initDir As String = "") As String
+    Dim ofn As OPENFILENAMEW, buf As String, flt As String, n As Long, ttl As String
+    buf = String$(1024, vbNullChar)
+    flt = Replace(filt, "|", vbNullChar) & vbNullChar & vbNullChar
+    ofn.lStructSize = LenB(ofn)
+    ofn.hwndOwner = mHwnd
+    ofn.lpstrFilter = StrPtr(flt)
+    ofn.nFilterIndex = 1
+    ofn.lpstrFile = StrPtr(buf)
+    ofn.nMaxFile = 1024
+    ttl = title
+    ofn.lpstrTitle = StrPtr(ttl)
+    If Len(initDir) > 0 Then ofn.lpstrInitialDir = StrPtr(initDir)
+    ofn.Flags = &H4 Or &H8 Or &H800 Or &H1000
+    If GetOpenFileNameW(ofn) = 0 Then Exit Function
+    n = InStr(1, buf, vbNullChar)
+    If n > 0 Then buf = VBA.Left$(buf, n - 1)
+    OpenFileDlg = buf
+End Function
+
+Private Function ReadUtf8(ByVal path As String) As String
+    Dim st As Object, t As String
+    Set st = CreateObject("ADODB.Stream")
+    st.Type = 2
+    st.Charset = "utf-8"
+    st.Open
+    st.LoadFromFile path
+    t = st.ReadText(-1)
+    st.Close
+    If Len(t) > 0 Then
+        If AscW(VBA.Left$(t, 1)) = &HFEFF Then t = VBA.Mid$(t, 2)
+    End If
+    ReadUtf8 = t
 End Function
 
 Private Sub WriteUtf8(ByVal path As String, ByVal txt As String)
@@ -2929,6 +3313,342 @@ Private Sub WriteUtf8(ByVal path As String, ByVal txt As String)
     bin.Close
     st.Close
 End Sub
+
+' ==========================================================================
+'  Design file (Python save_design / load_design / reset_defaults)
+' ==========================================================================
+Private Function DesignDir() As String
+    DesignDir = GetSetting(SET_ORG, SET_APP, "design_dir", "")
+End Function
+
+Private Sub SetDesignDir(ByVal fn As String)
+    Dim p As Long
+    p = InStrRev(fn, "\")
+    If p > 1 Then SaveSetting SET_ORG, SET_APP, "design_dir", VBA.Left$(fn, p - 1)
+End Sub
+
+Private Function JsonStr(ByVal s As String) As String
+    Dim i As Long, ch As String, cw As Long, o As String
+    For i = 1 To Len(s)
+        ch = VBA.Mid$(s, i, 1)
+        cw = AscW(ch) And &HFFFF&
+        Select Case cw
+            Case 34: o = o & "\" & """"
+            Case 92: o = o & "\\"
+            Case 8: o = o & "\b"
+            Case 9: o = o & "\t"
+            Case 10: o = o & "\n"
+            Case 12: o = o & "\f"
+            Case 13: o = o & "\r"
+            Case Is < 32, Is > 126: o = o & "\u" & LCase$(VBA.Right$("000" & Hex$(cw), 4))
+            Case Else: o = o & ch
+        End Select
+    Next i
+    JsonStr = """" & o & """"
+End Function
+
+Private Function JsonNum(ByVal v As Double) As String
+    Dim s As String
+    s = PyStr(v)
+    If InStr(1, s, ",") > 0 Then s = Replace(s, ",", ".")
+    JsonNum = s
+End Function
+
+Private Sub SaveDesign()
+    Dim fn As String
+    fn = SaveFileDlg("Save SWM basin design", "SWM_Basin_Design.json", "SWM design (*.json)|*.json", DesignDir())
+    If Len(fn) = 0 Then Exit Sub
+    If LCase$(VBA.Right$(fn, 5)) <> ".json" Then fn = fn & ".json"
+    SaveDesignTo fn
+End Sub
+
+Public Sub SaveDesignTo(ByVal fn As String)
+    Dim vals As Object, ks() As String, i As Long, j As Long, t As String, sp As Variant
+    Dim body As String, v As String, emsg As String, nl As String
+    Set vals = GetValues()
+    ReDim ks(0 To vals.Count - 1)
+    i = 0
+    For Each sp In vals.Keys
+        ks(i) = CStr(sp)
+        i = i + 1
+    Next sp
+    For i = 1 To UBound(ks)
+        t = ks(i)
+        j = i - 1
+        Do While j >= 0
+            If StrComp(ks(j), t, vbBinaryCompare) <= 0 Then Exit Do
+            ks(j + 1) = ks(j)
+            j = j - 1
+        Loop
+        ks(j + 1) = t
+    Next i
+    nl = vbLf
+    body = ""
+    For i = 0 To UBound(ks)
+        sp = mSpec.Item(ks(i))
+        Select Case CStr(sp(0))
+            Case "d": v = JsonNum(CDbl(vals.Item(ks(i))))
+            Case "i": v = CStr(CLng(vals.Item(ks(i))))
+            Case "b": v = IIf(CBool(vals.Item(ks(i))), "true", "false")
+            Case Else: v = JsonStr(CStr(vals.Item(ks(i))))
+        End Select
+        body = body & "  " & JsonStr(ks(i)) & ": " & v
+        If i < UBound(ks) Then body = body & ","
+        body = body & nl
+    Next i
+    t = "{" & nl & " " & JsonStr("app") & ": " & JsonStr(APP_TITLE) & "," & nl & _
+        " " & JsonStr("build") & ": " & JsonStr(BUILD_DATE) & "," & nl & _
+        " " & JsonStr("inputs") & ": {" & nl & body & " }," & nl & _
+        " " & JsonStr("saved") & ": " & JsonStr(Format$(Now, "yyyy-mm-dd") & "T" & Format$(Now, "hh:nn:ss")) & nl & "}"
+    On Error GoTo SErr
+    WriteUtf8 fn, t
+    On Error GoTo 0
+    SetDesignDir fn
+    SetStatus "Design saved: " & fn, "#3FB950"
+    Exit Sub
+SErr:
+    emsg = Err.Description
+    Resume SFail
+SFail:
+    MsgBox "Could not save the design:" & vbLf & emsg, vbExclamation, APP_TITLE
+End Sub
+
+Private Sub LoadDesign()
+    Dim fn As String, doc As Variant, vals As Object, needAoi As Boolean, n As Long, emsg As String
+    fn = OpenFileDlg("Load SWM basin design", "SWM design (*.json)|*.json", DesignDir())
+    If Len(fn) = 0 Then Exit Sub
+    On Error GoTo LErr
+    Set vals = ParseDesignFile(fn)
+    On Error GoTo 0
+    SetDesignDir fn
+    needAoi = False
+    If vals.Exists("ground_src") Then
+        If Not IsObject(vals.Item("ground_src")) Then
+            If VBA.Left$(CStr(vals.Item("ground_src")), 8) = "Contours" And mTin Is Nothing Then needAoi = True
+        End If
+    End If
+    If needAoi Then vals.Item("ground_src") = GROUND_SOURCES()(0)
+    n = ApplyValues(vals)
+    SetStatus "Loaded " & CStr(n) & " inputs from " & VBA.Mid$(fn, InStrRev(fn, "\") + 1) & _
+              IIf(needAoi, "  (pick the AOI again to use contours)", ""), "#3FB950"
+    Exit Sub
+LErr:
+    emsg = Err.Description
+    Resume LFail
+LFail:
+    MsgBox "Could not load the design:" & vbLf & emsg, vbExclamation, APP_TITLE
+End Sub
+
+' Returns the "inputs" object of a design file (or the whole object when there is none).
+Public Function ParseDesignFile(ByVal fn As String) As Object
+    Dim doc As Variant, inner As Variant
+    mJs = ReadUtf8(fn)
+    mJp = 1
+    JValue doc
+    If Not IsObject(doc) Then Err.Raise vbObjectError + 610, , "not an SWM basin design file"
+    If TypeName(doc) <> "Dictionary" Then Err.Raise vbObjectError + 610, , "not an SWM basin design file"
+    If doc.Exists("inputs") Then
+        If Not IsObject(doc.Item("inputs")) Then Err.Raise vbObjectError + 610, , "not an SWM basin design file"
+        Set inner = doc.Item("inputs")
+        If TypeName(inner) <> "Dictionary" Then Err.Raise vbObjectError + 610, , "not an SWM basin design file"
+        Set ParseDesignFile = inner
+    Else
+        Set ParseDesignFile = doc
+    End If
+    mJs = ""
+End Function
+
+Private Sub ResetDefaults()
+    If MsgBox("Reset every input to its default value?", vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then Exit Sub
+    ApplyValues mDefs
+    SetStatus "All inputs reset to defaults.", "#8B949E"
+End Sub
+
+' Python apply_values: set inputs from a dictionary (unknown keys ignored); returns the number applied.
+Public Function ApplyValues(d As Object) As Long
+    Dim k As Variant, n As Long, sv As Boolean
+    CommitPending
+    sv = mBlock
+    mBlock = True
+    For Each k In d.Keys
+        If mW.Exists(CStr(k)) Then
+            If Not IsObject(d.Item(k)) Then
+                If ApplyOne(CStr(k), d.Item(k)) Then n = n + 1
+            End If
+        End If
+    Next k
+    mBlock = sv
+    If mW.Exists("cont_filter") Then mPlaceholder.Visible = (Len(mW.Item("cont_filter").Text) = 0)
+    Recompute
+    ApplyValues = n
+End Function
+
+Private Function ApplyOne(ByVal key As String, ByVal v As Variant) As Boolean
+    Dim sp As Variant, c As Object, i As Long
+    On Error GoTo AErr
+    sp = mSpec.Item(key)
+    Set c = mW.Item(key)
+    Select Case CStr(sp(0))
+        Case "d"
+            SetNum key, CDbl(v)
+        Case "i"
+            SetNum key, CDbl(CLng(CDbl(v)))
+        Case "c"
+            For i = 0 To c.ListCount - 1
+                If CStr(c.List(i)) = CStr(v) Then
+                    c.ListIndex = i
+                    ApplyOne = True
+                    Exit Function
+                End If
+            Next i
+            Exit Function
+        Case "b"
+            c.Value = CBool(v)
+        Case "t"
+            c.Text = CStr(v)
+    End Select
+    ApplyOne = True
+    Exit Function
+AErr:
+    ApplyOne = False
+End Function
+
+' ---- minimal JSON reader (objects -> Dictionary, arrays -> Collection)
+Private Sub JWs()
+    Do While mJp <= Len(mJs)
+        Select Case AscW(VBA.Mid$(mJs, mJp, 1))
+            Case 32, 9, 10, 13: mJp = mJp + 1
+            Case Else: Exit Do
+        End Select
+    Loop
+End Sub
+
+Private Sub JFail(ByVal what As String)
+    Err.Raise vbObjectError + 611, , "Invalid JSON (" & what & " at character " & CStr(mJp) & ")"
+End Sub
+
+Private Sub JValue(ByRef out As Variant)
+    Dim ch As String
+    JWs
+    If mJp > Len(mJs) Then JFail "unexpected end"
+    ch = VBA.Mid$(mJs, mJp, 1)
+    Select Case ch
+        Case "{": Set out = JObject()
+        Case "[": Set out = JArray()
+        Case """": out = JString()
+        Case "t": JLit "true": out = True
+        Case "f": JLit "false": out = False
+        Case "n": JLit "null": out = Null
+        Case Else: out = JNumber()
+    End Select
+End Sub
+
+Private Sub JLit(ByVal lit As String)
+    If VBA.Mid$(mJs, mJp, Len(lit)) <> lit Then JFail "unknown literal"
+    mJp = mJp + Len(lit)
+End Sub
+
+Private Function JNumber() As Double
+    Dim p As Long
+    p = mJp
+    Do While mJp <= Len(mJs)
+        If InStr(1, "0123456789+-.eE", VBA.Mid$(mJs, mJp, 1)) = 0 Then Exit Do
+        mJp = mJp + 1
+    Loop
+    If mJp = p Then JFail "unexpected character"
+    JNumber = Val(VBA.Mid$(mJs, p, mJp - p))
+End Function
+
+Private Function JString() As String
+    Dim o As String, ch As String
+    mJp = mJp + 1
+    Do
+        If mJp > Len(mJs) Then JFail "unterminated string"
+        ch = VBA.Mid$(mJs, mJp, 1)
+        If ch = """" Then
+            mJp = mJp + 1
+            Exit Do
+        ElseIf ch = "\" Then
+            ch = VBA.Mid$(mJs, mJp + 1, 1)
+            Select Case ch
+                Case "n": o = o & vbLf
+                Case "r": o = o & vbCr
+                Case "t": o = o & vbTab
+                Case "b": o = o & ChrW(8)
+                Case "f": o = o & ChrW(12)
+                Case "u"
+                    o = o & ChrW(CLng("&H" & VBA.Mid$(mJs, mJp + 2, 4)))
+                    mJp = mJp + 4
+                Case Else: o = o & ch
+            End Select
+            mJp = mJp + 2
+        Else
+            o = o & ch
+            mJp = mJp + 1
+        End If
+    Loop
+    JString = o
+End Function
+
+Private Sub JItem(d As Object, ByVal k As String)
+    Dim v As Variant
+    JValue v
+    If IsObject(v) Then Set d.Item(k) = v Else d.Item(k) = v
+End Sub
+
+Private Sub JElem(c As Collection)
+    Dim v As Variant
+    JValue v
+    c.Add v
+End Sub
+
+Private Function JObject() As Object
+    Dim d As Object, k As String, ch As String
+    Set d = CreateObject("Scripting.Dictionary")
+    mJp = mJp + 1
+    JWs
+    If VBA.Mid$(mJs, mJp, 1) = "}" Then
+        mJp = mJp + 1
+        Set JObject = d
+        Exit Function
+    End If
+    Do
+        JWs
+        If VBA.Mid$(mJs, mJp, 1) <> """" Then JFail "expected a key"
+        k = JString()
+        JWs
+        If VBA.Mid$(mJs, mJp, 1) <> ":" Then JFail "expected ':'"
+        mJp = mJp + 1
+        JItem d, k
+        JWs
+        ch = VBA.Mid$(mJs, mJp, 1)
+        mJp = mJp + 1
+        If ch = "}" Then Exit Do
+        If ch <> "," Then JFail "expected ',' or '}'"
+    Loop
+    Set JObject = d
+End Function
+
+Private Function JArray() As Collection
+    Dim c As Collection, ch As String
+    Set c = New Collection
+    mJp = mJp + 1
+    JWs
+    If VBA.Mid$(mJs, mJp, 1) = "]" Then
+        mJp = mJp + 1
+        Set JArray = c
+        Exit Function
+    End If
+    Do
+        JElem c
+        JWs
+        ch = VBA.Mid$(mJs, mJp, 1)
+        mJp = mJp + 1
+        If ch = "]" Then Exit Do
+        If ch <> "," Then JFail "expected ',' or ']'"
+    Loop
+    Set JArray = c
+End Function
 
 Private Sub ExportReport()
     Dim dsn As clsBasinDesign, fn As String, outF As String, okPdf As Boolean, emsg As String

@@ -22,6 +22,10 @@ Two equivalent editions are included. They share the same UI, the same calculati
 - Proposed and existing contours with labels.
 - Item types on the water surfaces, contours and cutoff trench (elevation and related calculation).
 - Export a PDF design report with the plan, section and calculation-table images plus every calculation, check and the stage-storage table.
+- Save, load and reset designs as `.json` files, and set the basin origin with *Pick Origin Point* (no AOI shape needed).
+- Out-of-order stage elevations get a red border and a tooltip. Override fields show **Auto** when computed.
+- Click a PASS / WARN / FAIL chip to filter the compliance list. Double-click a check to jump to its input.
+- *Remove Last* names what it will delete (basin or table) and asks to confirm.
 - Light and dark modes.
 
 ## VDOT Chapter 11 criteria checked

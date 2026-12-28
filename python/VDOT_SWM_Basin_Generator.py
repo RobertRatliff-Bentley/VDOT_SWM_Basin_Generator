@@ -87,6 +87,7 @@ import math
 import sys
 import time
 import datetime
+import json
 import re
 
 # --------------------------------------------------------------------------
@@ -369,12 +370,25 @@ def offset_ring(poly, dist_fn, z_fn):
         a, b = poly[i], poly[(i + 1) % n]
         dx, dy = b[0] - a[0], b[1] - a[1]
         ln = math.hypot(dx, dy)
+        if ln < 1e-9:
+            # duplicate vertex: borrow the direction of the next non-degenerate edge
+            for j in range(1, n):
+                c, e = poly[(i + j) % n], poly[(i + j + 1) % n]
+                dx, dy = e[0] - c[0], e[1] - c[1]
+                ln = math.hypot(dx, dy)
+                if ln >= 1e-9:
+                    break
+            if ln < 1e-9:
+                raise ValueError("offset_ring: polygon has no non-zero edges")
         ux, uy = dx / ln, dy / ln
         nx, ny = uy, -ux
         da, db = dist_fn(i)
         pa = (a[0] + nx * da, a[1] + ny * da)
         pb = (b[0] + nx * db, b[1] + ny * db)
-        lines.append((pa, (pb[0] - pa[0], pb[1] - pa[1])))
+        dl = (pb[0] - pa[0], pb[1] - pa[1])
+        if math.hypot(dl[0], dl[1]) < 1e-9:
+            dl = (ux, uy)
+        lines.append((pa, dl))
     out = []
     for i in range(n):
         lp = lines[(i - 1) % n]
@@ -1314,9 +1328,7 @@ class BasinDesign(object):
     def _volumes(self):
         """Cut / fill by integrating the finished grade surface against existing ground."""
         cut = fill = 0.0
-        part = MeshPart("tmp", "", (0, 0, 0))
-        self._build_grade(part, open_only=True)
-        for f in part.faces:
+        for f in self.grade_faces():
             for k in range(1, len(f) - 1):
                 tri = (f[0], f[k], f[k + 1])
                 hs = [q[2] - self.zg(q[0], q[1]) for q in tri]
@@ -1675,11 +1687,20 @@ class BasinDesign(object):
                 part.add([grid[s_][j], grid[s2][j], grid[s2][j2], grid[s_][j2]])
         return grid, stations
 
-    def _build_grade(self, part, open_only=False):
+    def _build_grade(self, part):
         def zf(q):
             return min(q[2], self.z_ch(q[0], q[1]))
         self._sweep(part, self.grade_rings, False, zf, daylight=True)
         part.add(list(reversed(self.R0)))
+
+    def grade_faces(self):
+        """Finished-grade faces, swept once per design (volumes, contours and the 3D model share them)."""
+        gf = getattr(self, "_grade_cache", None)
+        if gf is None:
+            part = MeshPart("tmp", "", (0, 0, 0))
+            self._build_grade(part)
+            gf = self._grade_cache = part.faces
+        return gf
 
     def build_parts(self):
         p = self.p
@@ -1692,7 +1713,7 @@ class BasinDesign(object):
 
         # ---------------- proposed grade surface
         grade = new("Proposed grade", "SWM-Proposed-Grade", (176, 150, 104), 0.0)
-        self._build_grade(grade)
+        grade.faces = [list(f) for f in self.grade_faces()]
 
         # ---------------- embankment fill solid
         if self.has_berm:
@@ -2057,10 +2078,8 @@ class BasinDesign(object):
         p = self.p
         iv = max(float(p["ct_int"]), 0.01)
         maj = iv * max(int(p["ct_major"]), 1)
-        part = MeshPart("tmp", "", (0, 0, 0))
-        self._build_grade(part)
         tris = []
-        for f in part.faces:
+        for f in self.grade_faces():
             for k in range(1, len(f) - 1):
                 tris.append((f[0], f[k], f[k + 1]))
         if not tris:
@@ -2630,7 +2649,8 @@ def html_to_pdf(html_path, pdf_path):
         return False
     if os.path.isfile(pdf_path):
         os.remove(pdf_path)
-    prof = os.path.join(os.path.dirname(html_path), "edge_profile")
+    import tempfile
+    prof = os.path.join(tempfile.gettempdir(), "swm_edge_profile")
     url = "file:///" + os.path.abspath(html_path).replace("\\", "/")
     cmd = [exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
            "--disable-extensions", "--disable-sync", "--user-data-dir=" + prof,
@@ -2913,6 +2933,7 @@ class MstnWriter(object):
         self.item_data = None       # dict of basin-wide values; None = do not attach item types
         self.item_errors = 0
         self.item_ok = 0
+        self.last_item_error = ""
 
     def level_id(self, name):
         """HYD_SWM level id: file level, else copied from an attached level library (VDOT dgnlib),
@@ -3012,8 +3033,13 @@ class MstnWriter(object):
                     inst.SetValue(nm, ECValue(float(vals[nm]) if kind == "d" else str(vals[nm])))
             inst.WriteChanges()
             self.item_ok += 1
-        except Exception:
-            self.item_errors += 1
+        except Exception as ex:
+            self._item_failed(tname, ex)
+
+    def _item_failed(self, tname, ex):
+        self.item_errors += 1
+        if not self.last_item_error:
+            self.last_item_error = "%s on '%s': %s" % (type(ex).__name__, tname, ex)
 
     def attach_item(self, eeh, component, level, elev=None, extra=None):
         """Attach the item type to an element that is already in the model."""
@@ -3037,8 +3063,8 @@ class MstnWriter(object):
                     inst.SetValue(nm, ECValue(float(vals[nm]) if kind == "d" else str(vals[nm])))
             inst.WriteChanges()
             self.item_ok += 1
-        except Exception:
-            self.item_errors += 1
+        except Exception as ex:
+            self._item_failed(component, ex)
 
     def set_levels_display(self, names, on):
         """Global level display on/off for the named levels (if they exist in the file)."""
@@ -3258,8 +3284,11 @@ class MstnGround(object):
         self.w = MstnWriter(unit_name)      # reuse the UOR / global-origin setup
         self.k, self.go = self.w.k, self.w.go
         self.root = self.w.modelRef
+        self.errors = []                    # first few read failures (shown in the TIN tooltip)
 
-    # ---- coordinates
+    def note_error(self, where, ex):
+        if len(self.errors) < 5:
+            self.errors.append("%s: %s: %s" % (where, type(ex).__name__, ex))
     def to_ft(self, pt):
         return ((pt.x - self.go.x) / self.k, (pt.y - self.go.y) / self.k, (pt.z - self.go.z) / self.k)
 
@@ -3358,7 +3387,8 @@ class MstnGround(object):
             proc = _TerrainGraphics(self)
             try:
                 ElementGraphicsOutput.Process(eh, proc, self.root)
-            except Exception:
+            except Exception as ex:
+                self.note_error("terrain model", ex)
                 continue
             ranges = []
             try:
@@ -3385,8 +3415,8 @@ class MstnGround(object):
                 try:
                     if att.IsDisplayed() and att.GetDgnModel() is not None:
                         self._read_terrain(att, depth + 1, keep, box, raw, stats)
-                except Exception:
-                    pass
+                except Exception as ex:
+                    self.note_error("terrain reference", ex)
         if depth:
             return
         groups = stats.pop("terrain_raw", [])
@@ -3492,8 +3522,8 @@ class MstnGround(object):
                     try:
                         if att.IsDisplayed() and att.GetDgnModel() is not None:
                             scan(att, depth + 1)
-                    except Exception:
-                        pass
+                    except Exception as ex:
+                        self.note_error("reference", ex)
 
         scan(self.root, 0)
         if include_terrain:
@@ -3509,6 +3539,7 @@ class MstnGround(object):
         stats["levels"] = sorted(stats["levels"])
         stats["spacing"] = sp
         stats["raw_pts"] = npts
+        stats["errors"] = list(self.errors)
         return cont, stats
 
 
@@ -3685,6 +3716,7 @@ QPushButton#primary { background: #238636; border: 1px solid #2EA043; color: whi
 QPushButton#primary:hover { background: #2EA043; }
 QPushButton#primary:disabled { background: #1B3A24; color: #6E7681; }
 QPushButton#danger { color: #F85149; }
+QPushButton:disabled, QPushButton#danger:disabled { color: #6E7681; }
 QScrollArea { border: none; background: transparent; }
 QScrollArea > QWidget > QWidget#scrollInner { background: transparent; }
 QScrollArea > QWidget { background: transparent; }
@@ -3701,6 +3733,52 @@ QToolTip { background: #161B22; color: #E6EDF3; border: 1px solid #30363D; paddi
 """
 
 STATUS_COLORS = {PASS: ("#3FB950", "#0F2A17"), WARN: ("#D29922", "#2E2208"), FAIL: ("#F85149", "#3A1214"), INFO: ("#58A6FF", "#0C2340")}
+
+# Compliance card title (prefix) -> input widget it jumps to when clicked. Longest prefixes first.
+CHECK_KEYS = (
+    ("100-yr conveyance", "q100"), ("Anti-seep collars", "n_collars"), ("Anti-vortex", "anti_vortex"),
+    ("Area of interest", "ground_src"), ("Existing ground source", "ground_src"), ("Ground coverage", "aoi_buffer"),
+    ("Auxiliary spillway crest", "z_es_override"), ("Auxiliary spillway head", "z_es_override"),
+    ("Auxiliary spillway width", "es_w_override"), ("Barrel invert", "inv_in"), ("Barrel outlet", "barrel_s"),
+    ("Barrel pipe material", "pipe_mat"), ("Bottom slope", "s_bot"), ("Dry basin bottom slope", "s_bot"),
+    ("Concrete cradle", "cradle"), ("Corner radius", "corner_r"), ("Cutoff", "trench"),
+    ("Depth to primary outflow", "z_riser"), ("Riser crest", "z_riser"), ("Embankment / foundation soils", "soils_ok"),
+    ("Embankment freeboard", "z_top_override"), ("Embankment height", "z_top_override"),
+    ("Embankment seepage design", "seepage"), ("Seepage control", "seepage"), ("Embankment top width", "top_w"),
+    ("Maintenance access", "top_w"), ("Length : width", "L"), ("Permanent pool depth", "z_pool"), ("Ponded depths", "z_100"),
+    ("Principal spillway (no auxiliary)", "es"), ("Principal spillway capacity", "barrel_d_in"),
+    ("Riser flotation", "base_proj"), ("Safety bench", "bench"), ("Safety fencing", "m_in"), ("Safety slope", "m_in"),
+    ("Interior side slope", "m_in"), ("Exterior side slope", "m_ex"), ("Sediment forebay", "forebay"),
+    ("Seepage & slope stability", "stability_ok"), ("Spillway fits", "es_offset"), ("Spillway in natural ground", "es_side"),
+    ("Stage order", "z_wq"), ("Trash rack (Std", "trash_rack"), ("Trash rack access", "rack_mat"),
+    ("Trash rack mounting", "rack_mat"), ("WQV drawdown", "wq_orifice_in"),
+)
+
+
+def check_key(title):
+    for pre, key in CHECK_KEYS:
+        if title.startswith(pre):
+            return key
+    return None
+
+
+def stage_conflicts(vals, z_out, z_top):
+    """Elevation inputs that break z_out <= pool (wet) < WQ <= design < Q100 < top. Returns {key: reason}."""
+    wet = str(vals.get("basin_type", "")).startswith("Wet")
+    seq = [("z_bot", z_out, "Floor")]
+    if wet:
+        seq.append(("z_pool", vals["z_pool"], "Permanent pool"))
+    seq += [("z_wq", vals["z_wq"], "WQ WSEL"), ("z_des", vals["z_des"], "Design WSEL"), ("z_100", vals["z_100"], "100-yr WSEL"),
+            ("z_top_override" if vals.get("z_top_override", 0) > 0 else None, z_top, "Top of embankment")]
+    bad = {}
+    for (ka, za, na), (kb, zb, nb) in zip(seq, seq[1:]):
+        strict = not ((ka == "z_bot" and kb == "z_pool") or (ka == "z_wq" and kb == "z_des"))
+        if (za >= zb) if strict else (za > zb):
+            msg = "%s %.2f must be %s %s %.2f" % (na, za, "below" if strict else "at or below", nb, zb)
+            for k in (ka, kb):
+                if k:
+                    bad.setdefault(k, msg)
+    return bad
 
 def logo_pixmap(w, h=None, dpr=1.0):
     """Render the title logo (VDOT_logo.svg/.png beside the script if present, else LOGO_SVG)
@@ -3813,7 +3891,7 @@ class PreviewWidget(QWidget):
         self.design = None
         self.setMinimumHeight(260)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.zoomable = (mode == "dims")
+        self.zoomable = True            # wheel zoom / drag pan / Fit on plan, section and dimension previews
         self.zoom = 1.0
         self.pan = QPointF(0.0, 0.0)
         self._drag = None
@@ -4039,6 +4117,15 @@ class PreviewWidget(QWidget):
         qp.drawText(10, 16, "PLAN (local axes) - flow ->  | riser, barrel, aux. spillway (amber)"
                     + ("  | proposed contours (tan)" if p["contours"] else "")
                     + ("  | existing contours (brown), AOI (cyan)" if d.tin is not None else ""))
+        self._zoom_note(qp)
+
+    def _zoom_note(self, qp):
+        if getattr(self, "export", False):
+            return
+        qp.setPen(QColor(tc("#6E7681")))
+        qp.setFont(QFont("Segoe UI", 8))
+        qp.drawText(10, 32, ("zoom %d%%  \u2022  " % round(self.zoom * 100) if abs(self.zoom - 1.0) > 1e-6 else "")
+                    + "wheel = zoom  \u2022  drag = pan  \u2022  double-click / Fit = reset")
 
     # ---- plan dimensions (screen-space drafting)
     @staticmethod
@@ -4226,6 +4313,7 @@ class PreviewWidget(QWidget):
         qp.setFont(QFont("Segoe UI", 8))
         qp.drawText(10, 16, "SECTION along basin axis through riser & barrel (vertical exaggeration)")
         self._section_berm_dims(qp, f, d, prof)
+        self._zoom_note(qp)
 
     def _section_berm_dims(self, qp, f, d, prof):
         """Horizontal dimensions on the flat berms of the section: embankment crest and safety bench."""
@@ -4474,6 +4562,9 @@ class MainWindow(QWidget):
         for s in (PASS, WARN, FAIL):
             c = QLabel("0 " + s)
             c.setObjectName("chip")
+            c.setCursor(Qt.PointingHandCursor)
+            c.setToolTip("Show only the %s checks on the Compliance tab" % s)
+            c.mousePressEvent = (lambda ev, st=s: self.show_compliance(st))
             self.chips[s] = c
             hdr.addWidget(c)
         mode = QLabel("  MicroStation connected" if HAVE_MSTN else "  Preview mode (MicroStation not detected)")
@@ -4493,22 +4584,44 @@ class MainWindow(QWidget):
 
         # ---------------- left: inputs
         tabs = QTabWidget()
-        # Location inputs are set automatically by the AOI pick; kept (hidden) because the design still reads them
-        self._loc_hidden = self.group("Location", [
-            ("Basin origin X", self.dspin("x0", -1e8, 1e8, 3, 10.0, "ft")),
+        self.tabs = tabs
+        self.b_origin = QPushButton("\u2316  Pick Origin Point")
+        self.b_origin.setToolTip("Click a point in a MicroStation view to place the basin origin (outlet-end centre of the floor). "
+                                 "No AOI shape is needed; reset cancels.")
+        self.b_origin.clicked.connect(self.pick_origin)
+        self.b_origin.setEnabled(HAVE_MSTN)
+        place_grp = self.group("Placement && units", [
+            ("Basin origin X", self.dspin("x0", -1e8, 1e8, 3, 10.0, "ft"), "Set automatically by the AOI pick; edit to nudge"),
             ("Basin origin Y", self.dspin("y0", -1e8, 1e8, 3, 10.0, "ft")),
-            ("Flow axis rotation", self.dspin("rotation", -360, 360, 2, 5.0, "\u00B0")),
+            ("Flow axis rotation", self.dspin("rotation", -360, 360, 2, 5.0, "\u00B0"), "Direction of local +X (toward the dam / outlet)"),
             ("Design-file units", self.combo("units", UNIT_CHOICES)),
+            ("", self.b_origin),
         ])
-        self._loc_hidden.setParent(self)
-        self._loc_hidden.hide()
+        b_save = QPushButton("Save Design\u2026")
+        b_save.setToolTip("Save every input on all tabs to a .json design file")
+        b_save.clicked.connect(self.save_design)
+        b_load = QPushButton("Load Design\u2026")
+        b_load.setToolTip("Load inputs from a .json design file (contours / TIN are not stored - pick the AOI again)")
+        b_load.clicked.connect(self.load_design)
+        b_reset = QPushButton("Reset Defaults")
+        b_reset.setToolTip("Return every input to its default value")
+        b_reset.clicked.connect(self.reset_defaults)
+        io_row = QWidget()
+        io_l = QHBoxLayout(io_row)
+        io_l.setContentsMargins(0, 0, 0, 0)
+        for b in (b_save, b_load, b_reset):
+            io_l.addWidget(b)
+        io_grp = QGroupBox("Design file")
+        QVBoxLayout(io_grp).addWidget(io_row)
         tabs.addTab(self.page([
             self._ground_group(),
+            place_grp,
             self.group("Existing ground (planar)", [
                 ("Ground El. at basin centre", self.dspin("z_eg", -1000, 30000, 2, 0.5, "ft")),
                 ("Ground slope toward outlet", self.dspin("gx", -30, 30, 2, 0.5, "%"), "Positive = ground falls toward the dam / outlet"),
                 ("Cross slope (falls to +Y)", self.dspin("gy", -30, 30, 2, 0.5, "%")),
             ]),
+            io_grp,
         ]), "Site")
 
         tabs.addTab(self.page([
@@ -4637,9 +4750,12 @@ class MainWindow(QWidget):
         tabs.setMinimumWidth(360)
         self._style_tabs(tabs)
         split.addWidget(tabs)
+        for k in ("z_top_override", "z_es_override", "es_w_override", "n_collars"):
+            self.w[k].setSpecialValueText("Auto")       # shown while the value is 0 (= computed)
 
         # ---------------- right: results
         right = QTabWidget()
+        self.right = right
         self.plan = PreviewWidget("plan")
         self.sect = PreviewWidget("section")
         self.dimplan = PreviewWidget("dims")
@@ -4680,6 +4796,9 @@ class MainWindow(QWidget):
         right.addTab(dv, "Dimensions")
         self.compliance = QTextBrowser()
         self.compliance.setOpenExternalLinks(False)
+        self.compliance.setOpenLinks(False)
+        self.compliance.anchorClicked.connect(self._compliance_link)
+        self._cfilter = None
         right.addTab(self.compliance, "Compliance")
         self.summary = QTableWidget(0, 2)
         self.summary.setHorizontalHeaderLabels(["Item", "Value"])
@@ -4715,17 +4834,17 @@ class MainWindow(QWidget):
         self.b_tbl.setToolTip("Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)")
         self.b_tbl.clicked.connect(self.place_table)
         self.b_tbl.setEnabled(HAVE_MSTN)
-        b_undo = QPushButton("Remove Last")
-        b_undo.setToolTip("Remove the last basin or calculation table that was placed")
-        b_undo.setObjectName("danger")
-        b_undo.clicked.connect(self.remove_last)
+        self.b_undo = QPushButton("Remove Last")
+        self.b_undo.setObjectName("danger")
+        self.b_undo.clicked.connect(self.remove_last)
+        self._update_undo()
         self.b_gen = QPushButton("Generate 3D Basin")
         self.b_gen.setObjectName("primary")
         self.b_gen.clicked.connect(self.generate)
         self.b_gen.setEnabled(HAVE_MSTN)
         b_close = QPushButton("Close")
         b_close.clicked.connect(self.close)
-        for b in (b_rep, self.b_tbl, b_undo, self.b_gen, b_close):
+        for b in (b_rep, self.b_tbl, self.b_undo, self.b_gen, b_close):
             ft.addWidget(b)
         ft.addWidget(QSizeGrip(self), 0, Qt.AlignBottom | Qt.AlignRight)
         root.addLayout(ft)
@@ -4749,7 +4868,7 @@ class MainWindow(QWidget):
         avail = scr.availableGeometry() if scr else None
         geo = None
         try:
-            geo = QSettings("VDOT", "SWM_Basin_Generator").value("geometry")
+            geo = QSettings(SETTINGS_ORG, SETTINGS_APP).value("geometry")
         except Exception:
             geo = None
         if geo is not None and self.restoreGeometry(geo):
@@ -4768,9 +4887,13 @@ class MainWindow(QWidget):
 
     def closeEvent(self, ev):
         try:
-            QSettings("VDOT", "SWM_Basin_Generator").setValue("geometry", self.saveGeometry())
+            QSettings(SETTINGS_ORG, SETTINGS_APP).setValue("geometry", self.saveGeometry())
         except Exception:
             pass
+        pump = getattr(self, "_pump", None)
+        if pump is not None:
+            pump.stop()
+        self._timer.stop()
         super(MainWindow, self).closeEvent(ev)
 
     @staticmethod
@@ -4818,6 +4941,120 @@ class MainWindow(QWidget):
             elif isinstance(wd, QLineEdit):
                 out[k] = wd.text()
         return out
+
+    def apply_values(self, vals):
+        """Set widgets from a dict (unknown keys ignored). Returns the number of inputs applied."""
+        n = 0
+        for k, v in vals.items():
+            wd = self.w.get(k)
+            if wd is None:
+                continue
+            wd.blockSignals(True)
+            try:
+                if isinstance(wd, QDoubleSpinBox):
+                    wd.setValue(float(v))
+                elif isinstance(wd, QSpinBox):
+                    wd.setValue(int(round(float(v))))
+                elif isinstance(wd, QComboBox):
+                    i = wd.findText(str(v))
+                    if i < 0:
+                        continue
+                    wd.setCurrentIndex(i)
+                elif isinstance(wd, QCheckBox):
+                    wd.setChecked(bool(v))
+                elif isinstance(wd, QLineEdit):
+                    wd.setText(str(v))
+                n += 1
+            except (TypeError, ValueError):
+                pass
+            finally:
+                wd.blockSignals(False)
+        self.recompute()
+        return n
+
+    def _design_dir(self):
+        return QSettings(SETTINGS_ORG, SETTINGS_APP).value("design_dir", "") or ""
+
+    def save_design(self):
+        import os
+        fn, _ = QFileDialog.getSaveFileName(self, "Save SWM basin design", os.path.join(self._design_dir(), "SWM_Basin_Design.json"),
+                                            "SWM design (*.json)")
+        if not fn:
+            return
+        if not fn.lower().endswith(".json"):
+            fn += ".json"
+        doc = {"app": APP_TITLE, "build": BUILD_DATE, "saved": datetime.datetime.now().isoformat(timespec="seconds"),
+               "inputs": self.values()}
+        try:
+            with open(fn, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=1, sort_keys=True)
+        except Exception as ex:
+            QMessageBox.warning(self, APP_TITLE, "Could not save the design:\n%s" % ex)
+            return
+        QSettings(SETTINGS_ORG, SETTINGS_APP).setValue("design_dir", os.path.dirname(fn))
+        self._scol(self.status, "#3FB950")
+        self.status.setText("Design saved: %s" % fn)
+
+    def load_design(self):
+        import os
+        fn, _ = QFileDialog.getOpenFileName(self, "Load SWM basin design", self._design_dir(), "SWM design (*.json)")
+        if not fn:
+            return
+        try:
+            with open(fn, "r", encoding="utf-8") as fh:
+                doc = json.load(fh)
+            vals = doc.get("inputs", doc) if isinstance(doc, dict) else None
+            if not isinstance(vals, dict):
+                raise ValueError("not an SWM basin design file")
+        except Exception as ex:
+            QMessageBox.warning(self, APP_TITLE, "Could not load the design:\n%s" % ex)
+            return
+        QSettings(SETTINGS_ORG, SETTINGS_APP).setValue("design_dir", os.path.dirname(fn))
+        need_aoi = str(vals.get("ground_src", "")).startswith("Contours") and self.tin is None
+        if need_aoi:
+            vals = dict(vals, ground_src=GROUND_SOURCES[0])     # TIN is not stored; fall back to planar ground
+        n = self.apply_values(vals)
+        self._scol(self.status, "#3FB950")
+        self.status.setText("Loaded %d inputs from %s%s" % (n, os.path.basename(fn),
+                            "  (pick the AOI again to use contours)" if need_aoi else ""))
+
+    def reset_defaults(self):
+        if QMessageBox.question(self, APP_TITLE, "Reset every input to its default value?") != QMessageBox.Yes:
+            return
+        self.apply_values(DEFAULTS)
+        self._scol(self.status, "#8B949E")
+        self.status.setText("All inputs reset to defaults.")
+
+    def pick_origin(self):
+        if not HAVE_MSTN:
+            return
+
+        def on_pick(pt):
+            QTimer.singleShot(0, lambda: self._set_origin(pt))
+        try:
+            self._pt_tool = PointPickTool(on_pick, "SWM basin: enter origin point (reset to cancel)")
+            self._pt_tool.InstallTool()
+        except Exception as ex:
+            self._pick_failed("Could not start the point tool: %s" % ex)
+            return
+        self._scol(self.status, "#39C5CF")
+        self.status.setText("Click the basin origin (outlet-end floor centre) in a view (reset to cancel)\u2026")
+
+    def _set_origin(self, pt):
+        self._pt_tool = None
+        if pt is None:
+            self._scol(self.status, "#8B949E")
+            self.status.setText("Origin pick cancelled.")
+            return
+        try:
+            wr = MstnWriter(self.values()["units"])
+            x, y = (pt[0] - wr.go.x) / wr.k, (pt[1] - wr.go.y) / wr.k
+        except Exception as ex:
+            self._pick_failed(str(ex))
+            return
+        self.apply_values({"x0": x, "y0": y})
+        self._scol(self.status, "#3FB950")
+        self.status.setText("Basin origin set to X %.3f, Y %.3f." % (x, y))
 
     # -------------------------------------------------------------- ground from contours
     def _level_group(self):
@@ -5000,6 +5237,11 @@ class MainWindow(QWidget):
         self.tin_info.setText("%d contour elements \u2192 %d TIN points (%d triangles), El. %.2f \u2013 %.2f\n"
                               "AOI %.2f ac  \u00B7  %s" % (st["elements"], tin.n_pts, len(tin.tris), tin.zmin, tin.zmax,
                                                          abs(area) / 43560.0, tin.source))
+        errs = st.get("errors") or []
+        self.tin_info.setToolTip(("Some elements could not be read:\n" + "\n".join(errs)) if errs else "")
+        if errs:
+            self._scol(self.tin_info, "#D29922")
+            self.tin_info.setText(self.tin_info.text() + "\n%d element(s)/reference(s) skipped - hover for details" % len(errs))
         widgets = [self.w[k] for k in ["ground_src", "x0", "y0", "rotation"]]
         for wd in widgets:
             wd.blockSignals(True)
@@ -5064,6 +5306,8 @@ class MainWindow(QWidget):
             d = BasinDesign(vals, self.tin)
         except Exception as ex:
             self.design = None
+            self._invalid = stage_conflicts(vals, vals["z_bot"], vals["z_top_override"] if vals["z_top_override"] > 0 else float("inf"))
+            self._restyle_inputs()
             self.status.setText("Geometry error: %s" % ex)
             self._scol(self.status, "#F85149")
             self.b_gen.setEnabled(False)
@@ -5071,6 +5315,8 @@ class MainWindow(QWidget):
             self.tblprev.set_design(None)
             return
         self.design = d
+        self._invalid = stage_conflicts(vals, d.z_out, d.z_top)
+        self._restyle_inputs()
         self.b_gen.setEnabled(HAVE_MSTN)
         self.b_tbl.setEnabled(HAVE_MSTN)
         self.tblprev.set_design(d)
@@ -5091,17 +5337,96 @@ class MainWindow(QWidget):
     def _fill_compliance(self, d):
         html = ["<div style='font-family:Segoe UI; font-size:10pt;'>"]
         order = {FAIL: 0, WARN: 1, PASS: 2, INFO: 3}
-        for (s, title, detail, ref) in sorted(d.checks, key=lambda c: order[c[0]]):
+        flt = self._cfilter
+        link = tc("#58A6FF")
+        if flt:
+            n = sum(1 for c in d.checks if c[0] == flt)
+            html.append("<p style='margin:0 0 8px 0; color:%s;'>Showing <b>%d %s</b> check(s) only &nbsp;\u00B7&nbsp; "
+                        "<a href='filter:all' style='color:%s;'>Show all %d</a></p>" % (tc("#C9D1D9"), n, flt, link, len(d.checks)))
+        else:
+            html.append("<p style='margin:0 0 8px 0; color:%s; font-size:8.5pt;'>Click a check to jump to its input.</p>" % tc("#6E7681"))
+        for i, (s, title, detail, ref) in sorted(enumerate(d.checks), key=lambda ic: (order[ic[1][0]], ic[0])):
+            if flt and s != flt:
+                continue
             fg, bg = (tc(x) for x in STATUS_COLORS[s])
+            key = check_key(title)
+            head = ("<a href='chk:%d' style='color:%s; font-weight:600; text-decoration:none;'>%s \u203A</a>" % (i, tc("#F0F6FC"), title)
+                    if key else "<span style='color:%s; font-weight:600;'>%s</span>" % (tc("#F0F6FC"), title))
             html.append(
                 "<table width='100%%' cellspacing='0' cellpadding='6' style='background:%s; margin-bottom:6px; border-left:3px solid %s;'>"
                 "<tr><td width='58' valign='top'><span style='color:%s; font-weight:700;'>%s</span></td>"
-                "<td><span style='color:%s; font-weight:600;'>%s</span><br>"
+                "<td>%s<br>"
                 "<span style='color:%s;'>%s</span><br><span style='color:%s; font-size:8.5pt;'>%s</span></td></tr></table>"
-                % (tc("#161B22"), fg, fg, s, tc("#F0F6FC"), title, tc("#C9D1D9"), detail, tc("#6E7681"), ref))
+                % (tc("#161B22"), fg, fg, s, head, tc("#C9D1D9"), detail, tc("#6E7681"), ref))
         html.append("<p style='color:" + tc("#6E7681") + "; font-size:8.5pt;'>Concept-level checks. Final design requires reservoir routing, "
                     "seepage / slope-stability analysis, structural design and approval by VDOT / DEQ.</p></div>")
+        sb = self.compliance.verticalScrollBar()
+        pos = sb.value()
         self.compliance.setHtml("".join(html))
+        sb.setValue(pos)
+
+    def show_compliance(self, status=None):
+        self._cfilter = status
+        if self.design is not None:
+            self._fill_compliance(self.design)
+            self.compliance.verticalScrollBar().setValue(0)
+        self.right.setCurrentWidget(self.compliance)
+
+    def _compliance_link(self, url):
+        u = url.toString()
+        if u == "filter:all":
+            self.show_compliance(None)
+        elif u.startswith("chk:") and self.design is not None:
+            try:
+                title = self.design.checks[int(u[4:])][1]
+            except (ValueError, IndexError):
+                return
+            key = check_key(title)
+            if key:
+                self.focus_input(key)
+
+    def focus_input(self, key):
+        """Switch to the input tab holding the widget, scroll it into view, focus it and flash its border."""
+        wd = self.w.get(key)
+        if wd is None:
+            return
+        for i in range(self.tabs.count()):
+            pg = self.tabs.widget(i)
+            if pg.isAncestorOf(wd):
+                self.tabs.setCurrentIndex(i)
+                if isinstance(pg, QScrollArea):
+                    QTimer.singleShot(0, lambda: pg.ensureWidgetVisible(wd, 40, 60))
+                break
+        wd.setFocus(Qt.OtherFocusReason)
+        self._flash_key = key
+        self._restyle_inputs()
+        QTimer.singleShot(1800, self._end_flash)
+
+    def _end_flash(self):
+        self._flash_key = None
+        self._restyle_inputs()
+
+    def _restyle_inputs(self):
+        """Combine the inline-validation (red) and jump-highlight (orange) borders on the input widgets."""
+        bad = getattr(self, "_invalid", {})
+        fk = getattr(self, "_flash_key", None)
+        for k in set(bad) | set(getattr(self, "_styled", ())) | ({fk} if fk else set()):
+            wd = self.w.get(k)
+            if wd is None:
+                continue
+            if wd.property("tip0") is None:
+                wd.setProperty("tip0", wd.toolTip())
+            cls = type(wd).__name__
+            if k == fk:
+                css = "%s { border: 2px solid %s; border-radius: 4px; }" % (cls, tc("#E87722"))
+            elif k in bad:
+                css = "%s { border: 1px solid %s; }" % (cls, tc("#F85149"))
+            else:
+                css = ""
+            wd.setStyleSheet(css)
+            tip0 = wd.property("tip0") or ""
+            wd.setToolTip(("\u26A0 " + bad[k] + ("\n\n" + tip0 if tip0 else "")) if k in bad else tip0)
+        self._styled = set(bad) | ({fk} if fk else set())
 
     def _fill_tables(self, d):
         rows = d.summary_rows()
@@ -5254,7 +5579,8 @@ class MainWindow(QWidget):
                                              gg, d.p["ct_text_h"], level_key="SWM-Contour-Existing")
                 n_ct += len(eids)
                 ids = ids + eids
-            self.history.append(ids)
+            self.history.append((ids, "Basin"))
+            self._update_undo()
             n_off = 0
             if d.p["levels_off"]:
                 try:
@@ -5276,6 +5602,10 @@ class MainWindow(QWidget):
             self.status.setText("Created %d elements (%d faces) on HYD_SWM_* levels (ByLevel), graphic group %d%s." %
                                 (len(ids), nf, gg, ("; " + "; ".join(extra)) if extra else ""))
             self._scol(self.status, "#3FB950" if writer.item_errors == 0 else "#D29922")
+            self.status.setToolTip(("%d item type error(s). First: %s" % (writer.item_errors, writer.last_item_error))
+                                   if writer.item_errors else "")
+            if writer.item_errors:
+                self.status.setText(self.status.text() + "  (%d item type errors - hover for details)" % writer.item_errors)
             try:
                 MessageCenter.ShowInfoMessage("VDOT SWM basin created: %d elements" % len(ids), "", False)
                 PyCadInputQueue.SendKeyin("FIT VIEW EXTENDED")
@@ -5326,7 +5656,8 @@ class MainWindow(QWidget):
             h = max(float(d.p["tbl_text_h"]), 0.01)
             gg = (int(time.time()) + 1) % 2000000000
             ids = writer.write_table(prims, X0, Y0, Z0, h, gg)
-            self.history.append(ids)
+            self.history.append((ids, "Table"))
+            self._update_undo()
             self._scol(self.status, "#3FB950")
             self.status.setText("Calculation table placed: %d elements, %.0f x %.0f ft on level %s (graphic group %d)." %
                                 (len(ids), W * h, H * h, TBL_LEVEL, gg))
@@ -5345,9 +5676,29 @@ class MainWindow(QWidget):
         if not self.history or not HAVE_MSTN:
             self.status.setText("Nothing to remove.")
             return
-        ids = self.history.pop()
+        ids, what = self.history[-1]
+        label = "basin" if what == "Basin" else "calculation table"
+        if QMessageBox.question(self, APP_TITLE, "Remove the last placed %s (%d elements)?" % (label, len(ids))) != QMessageBox.Yes:
+            return
+        self.history.pop()
         n = MstnWriter(self.values()["units"]).delete(ids)
-        self.status.setText("Removed %d elements of the last placement." % n)
+        self._update_undo()
+        self._scol(self.status, "#8B949E")
+        self.status.setText("Removed the last %s (%d elements)." % (label, n))
+
+    def _update_undo(self):
+        b = getattr(self, "b_undo", None)
+        if b is None:
+            return
+        if self.history:
+            what = self.history[-1][1]
+            b.setText("Remove Last (%s)" % what)
+            b.setToolTip("Delete the %s placed last (%d placement(s) can be removed)" % (
+                "basin" if what == "Basin" else "calculation table", len(self.history)))
+        else:
+            b.setText("Remove Last")
+            b.setToolTip("Nothing placed yet in this session")
+        b.setEnabled(bool(self.history) and HAVE_MSTN)
 
     def export_report(self):
         d = self.design
@@ -5428,25 +5779,28 @@ def render_report_images(d, folder):
 def write_pdf_report(d, pdf_path):
     """Returns (True, pdf_path) or (False, html_path) when no headless browser is available."""
     import os
+    import shutil
     import tempfile
-    work = os.path.join(tempfile.gettempdir(), "swm_report")
-    os.makedirs(work, exist_ok=True)
-    imgs = render_report_images(d, work)
-    html = report_html(d, imgs[0], imgs[1], imgs[2], datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
-    hp = os.path.join(work, "SWM_Basin_Report.html")
-    with open(hp, "w", encoding="utf-8") as fh:
-        fh.write(html)
-    if html_to_pdf(hp, os.path.abspath(pdf_path)):
-        return True, os.path.abspath(pdf_path)
-    # fallback: self-contained HTML beside the requested PDF
-    import base64
-    for nm in imgs:
-        with open(os.path.join(work, nm), "rb") as fh:
-            html = html.replace("src='%s'" % nm, "src='data:image/png;base64,%s'" % base64.b64encode(fh.read()).decode("ascii"))
-    alt = os.path.splitext(os.path.abspath(pdf_path))[0] + ".html"
-    with open(alt, "w", encoding="utf-8") as fh:
-        fh.write(html)
-    return False, alt
+    work = tempfile.mkdtemp(prefix="swm_report_")      # private per-export folder (no lock collisions)
+    try:
+        imgs = render_report_images(d, work)
+        html = report_html(d, imgs[0], imgs[1], imgs[2], datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+        hp = os.path.join(work, "SWM_Basin_Report.html")
+        with open(hp, "w", encoding="utf-8") as fh:
+            fh.write(html)
+        if html_to_pdf(hp, os.path.abspath(pdf_path)):
+            return True, os.path.abspath(pdf_path)
+        # fallback: self-contained HTML beside the requested PDF
+        import base64
+        for nm in imgs:
+            with open(os.path.join(work, nm), "rb") as fh:
+                html = html.replace("src='%s'" % nm, "src='data:image/png;base64,%s'" % base64.b64encode(fh.read()).decode("ascii"))
+        alt = os.path.splitext(os.path.abspath(pdf_path))[0] + ".html"
+        with open(alt, "w", encoding="utf-8") as fh:
+            fh.write(html)
+        return False, alt
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # ==========================================================================
@@ -5468,7 +5822,7 @@ def main():
     if HAVE_MSTN:
         pump = QTimer()
         pump.timeout.connect(_mstn_pump)
-        pump.start(0)
+        pump.start(16)          # ~60 Hz keeps MicroStation responsive without pegging a CPU core
         win._pump = pump
     app.exec_()
 

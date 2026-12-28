@@ -632,7 +632,8 @@ Public Function WritePdfReport(d As clsBasinDesign, ByVal pdfPath As String, ByR
     okPdf = False
     work = Environ$("TEMP")
     If Right$(work, 1) = "\" Then work = Left$(work, Len(work) - 1)
-    work = work & "\swm_report"
+    Randomize
+    work = work & "\swm_report_" & Format$(Now, "yyyymmdd_hhnnss") & "_" & CStr(Int(Rnd * 1000000))
     On Error Resume Next
     MkDir work
     Err.Clear
@@ -656,6 +657,7 @@ Public Function WritePdfReport(d As clsBasinDesign, ByVal pdfPath As String, ByR
     If HtmlToPdf(hp, pdfPath) Then
         okPdf = True
         WritePdfReport = pdfPath
+        RemoveWork work
         Exit Function
     End If
     For i = 0 To 2
@@ -666,4 +668,14 @@ Public Function WritePdfReport(d As clsBasinDesign, ByVal pdfPath As String, ByR
     alt = alt & ".html"
     WriteUtf8File alt, html
     WritePdfReport = alt
+    RemoveWork work
 End Function
+
+' Delete the per-export work folder (Edge profile included); files still locked are left behind.
+Private Sub RemoveWork(ByVal work As String)
+    Dim fso As Object
+    On Error Resume Next
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    If fso.FolderExists(work) Then fso.DeleteFolder work, True
+    Err.Clear
+End Sub

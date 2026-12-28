@@ -15,13 +15,14 @@ Option Explicit
 Implements IPrimitiveCommandEvents
 
 Public PromptText As String
+Public CommandName As String
 Private mDone As Boolean
 
 Private Sub IPrimitiveCommandEvents_Start()
     mDone = False
     On Error Resume Next
     CommandState.EnableAccuSnap
-    ShowCommand "SWM Basin: calculation table"
+    ShowCommand CommandName
     ShowPrompt PromptText
     Err.Clear
 End Sub
@@ -42,7 +43,7 @@ Private Sub IPrimitiveCommandEvents_Reset()
     If mDone Then Exit Sub
     mDone = True
     CommandState.StartDefaultCommand
-    If Not modMain.gForm Is Nothing Then modMain.gForm.OnPickFailed "Calculation table placement cancelled."
+    If Not modMain.gForm Is Nothing Then modMain.gForm.OnPickFailed "Point pick cancelled."
 End Sub
 
 Private Sub IPrimitiveCommandEvents_Dynamics(Point As Point3d, ByVal View As View, ByVal DrawMode As MsdDrawingMode)

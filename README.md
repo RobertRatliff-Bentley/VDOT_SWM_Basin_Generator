@@ -16,6 +16,8 @@ Two equivalent editions are included. They share the same UI, the same calculati
 
 ![Plan sheet](docs/img/plan_sheet.png)
 
+![Plan sheet as a DGN sheet model in MicroStation](docs/img/sheet_model.png)
+
 ## Features
 
 - 3D meshes for the basin floor, interior slopes, safety bench, embankment, daylight to existing ground, cutoff trench, SWM-1 (rectangular) or SWM-DR (circular) riser with an HDPE or galvanized SWM-DR trash rack and optional anti-vortex plate, RCP barrel with anti-seep collars and an SWM-DR cradle, emergency (auxiliary) spillway, outlet riprap, and transparent WQ / Design / Q100 water surfaces.

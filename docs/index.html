@@ -171,6 +171,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
     <button data-i="4">Calc table</button>
     <button data-i="5">VBA edition (light)</button>
     <button data-i="6">Plan sheet</button>
+  <button data-i="7">Sheet model (DGN)</button>
   </div>
   <div class="gal" id="gal">
     <img class="shot on" src="img/python_ui.png" alt="Plan preview" loading="lazy">
@@ -180,6 +181,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
     <img class="shot" src="img/python_calc_table.png" alt="Calc table" loading="lazy">
     <img class="shot" src="img/vba_ui.png" alt="VBA edition" loading="lazy">
     <img class="shot" src="img/plan_sheet.png" alt="Plan sheet" loading="lazy">
+    <img class="shot" src="img/sheet_model.png" alt="Plan sheet as a DGN sheet model in MicroStation" loading="lazy">
   </div>
   <p class="caption" id="cap">Plan view with proposed contours, riser, barrel and auxiliary spillway.</p>
 </div></section>
@@ -242,7 +244,8 @@ const caps=["Plan view with proposed contours, riser, barrel and auxiliary spill
 "Stage-storage curve with water surface elevations and volumes.",
 "Calculation table, which can be placed into the DGN.",
 "The native VBA edition in light mode.",
-"VDOT detail sheet (PDF / DGN sheet model): plan, Sections A-A and B-B, Basin Data table and notes."];
+"VDOT detail sheet (PDF / DGN sheet model): plan, Sections A-A and B-B, Basin Data table and notes.",
+"The plan sheet as a DGN sheet model in MicroStation on the VDOT border. The basin is rotated 30\u00b0, and the plan is still drawn north-up."];
 document.getElementById('tabs').addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;const i=+b.dataset.i;
   document.querySelectorAll('#tabs button').forEach((x,j)=>x.classList.toggle('on',j===i));

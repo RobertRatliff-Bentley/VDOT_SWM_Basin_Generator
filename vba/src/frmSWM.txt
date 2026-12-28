@@ -195,7 +195,8 @@ Private mDimRows As Collection        ' Array(label, txtL, keyL, txtW, keyW)
 Private mCompRows As Collection       ' sorted check arrays
 Private mCompSt As String             ' status of the selected compliance row ("" = none)
 Private mDimSel As Long               ' selected row of the dimensions list (-1 = none)
-Private mHistLbl As Collection        ' "Basin" / "Table" for each mHistory entry
+Private mHistLbl As Collection        ' "Basin" / "Table" / "Sheet" for each mHistory entry
+Private mHistModel As Collection      ' model placed in (Basin/Table) or "sheet|back model" (Sheet)
 Private mCompFilter As String         ' compliance status filter from a header chip ("" = all)
 Private mInvalid As Object            ' key -> reason (elevations out of order)
 Private mTips As Object               ' key -> original tooltip
@@ -235,6 +236,7 @@ Private Sub UserForm_Initialize()
     Set mDimRows = New Collection
     Set mCompRows = New Collection
     Set mHistLbl = New Collection
+    Set mHistModel = New Collection
     Set mInvalid = CreateObject("Scripting.Dictionary")
     Set mTips = CreateObject("Scripting.Dictionary")
     Set mPh = CreateObject("Scripting.Dictionary")
@@ -3141,6 +3143,7 @@ Private Sub DoGenerate()
     End If
     mHistory.Add ids
     mHistLbl.Add "Basin"
+    mHistModel.Add ActiveModelReference.Name
     UpdateUndoBtn
     nOff = 0
     If CBool(dsn.P.Item("levels_off")) Then
@@ -3237,6 +3240,7 @@ Private Sub WriteTable(ByVal picked As Boolean, ByVal px As Double, ByVal py As 
     Set ids = W_WriteTable(prims, px, py, z0, h, gg)
     mHistory.Add ids
     mHistLbl.Add "Table"
+    mHistModel.Add ActiveModelReference.Name
     UpdateUndoBtn
     SetBusy False
     SetStatus "Calculation table placed: " & CStr(ids.Count) & " elements, " & F(wd * h, 0) & " x " & F(hd * h, 0) & _
@@ -3259,23 +3263,39 @@ End Sub
 '  Remove last placement (Python remove_last)
 ' ==========================================================================
 Private Sub RemoveLast()
-    Dim ids As Collection, n As Long, unitS As String, emsg As String, lbl As String
+    Dim ids As Collection, n As Long, emsg As String, lbl As String, what As String, mdl As String
+    Dim parts() As String, r As String
     If mHistory.Count = 0 Then
         SetStatus "Nothing to remove.", "#8B949E"
         UpdateUndoBtn
         Exit Sub
     End If
     Set ids = mHistory.Item(mHistory.Count)
-    If LastHistLbl() = "Basin" Then lbl = "basin" Else lbl = "calculation table"
-    If MsgBox("Remove the last placed " & lbl & " (" & CStr(ids.Count) & " elements)?", _
-              vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then Exit Sub
+    what = LastHistLbl()
+    mdl = LastHistModel()
+    lbl = HistLabel(what, mdl)
+    If what = "Sheet" Then
+        If MsgBox("Delete the " & lbl & "?", vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then Exit Sub
+    ElseIf MsgBox("Remove the last placed " & lbl & " (" & CStr(ids.Count) & " elements)?", _
+                  vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then
+        Exit Sub
+    End If
     mHistory.Remove mHistory.Count
     If mHistLbl.Count > mHistory.Count Then mHistLbl.Remove mHistLbl.Count
+    If mHistModel.Count > mHistory.Count Then mHistModel.Remove mHistModel.Count
     UpdateUndoBtn
     On Error GoTo RErr
-    unitS = CStr(GetValues().Item("units"))
-    If Not W_Init(unitS) Then Err.Raise vbObjectError + 518, , W_LastError
-    n = W_Delete(ids)
+    If what = "Sheet" Then
+        parts = Split(mdl, "|")
+        r = W_DeleteSheetModel(parts(0), IIf(UBound(parts) >= 1, parts(UBound(parts)), ""))
+        If Len(r) = 0 Then
+            SetStatus "Deleted the " & lbl & ".", "#8B949E"
+        Else
+            SetStatus "Could not delete the " & lbl & ": " & r, "#D29922"
+        End If
+        Exit Sub
+    End If
+    n = W_Delete(ids, mdl)
     SetStatus "Removed the last " & lbl & " (" & CStr(n) & " elements).", "#8B949E"
     Exit Sub
 RErr:
@@ -3290,14 +3310,28 @@ Private Function LastHistLbl() As String
     If mHistory.Count > 0 And mHistLbl.Count >= mHistory.Count Then LastHistLbl = CStr(mHistLbl.Item(mHistory.Count))
 End Function
 
-' Python _update_undo: "Remove Last (Basin)" / "(Table)", disabled when nothing was placed.
+Private Function LastHistModel() As String
+    LastHistModel = ""
+    If mHistory.Count > 0 And mHistModel.Count >= mHistory.Count Then LastHistModel = CStr(mHistModel.Item(mHistory.Count))
+End Function
+
+' Python _hist_label
+Private Function HistLabel(ByVal what As String, ByVal mdl As String) As String
+    Select Case what
+        Case "Basin": HistLabel = "basin"
+        Case "Table": HistLabel = "calculation table"
+        Case Else: HistLabel = "sheet model '" & Split(mdl & "|", "|")(0) & "'"
+    End Select
+End Function
+
+' Python _update_undo: "Remove Last (Basin)" / "(Table)" / "(Sheet)", disabled when nothing was placed.
 Private Sub UpdateUndoBtn()
     Dim what As String
     If btnUndo Is Nothing Then Exit Sub
     If mHistory.Count > 0 Then
         what = LastHistLbl()
         btnUndo.Caption = "Remove Last (" & what & ")"
-        btnUndo.ControlTipText = "Delete the " & IIf(what = "Basin", "basin", "calculation table") & " placed last (" & _
+        btnUndo.ControlTipText = "Delete the " & HistLabel(what, LastHistModel()) & " placed last (" & _
                                  CStr(mHistory.Count) & " placement(s) can be removed)"
     Else
         btnUndo.Caption = "Remove Last"
@@ -3778,7 +3812,7 @@ Private Sub ExportPlanSheet()
     Dim dsn As clsBasinDesign, vals As Object, info As Object, outSel As String, wantPdf As Boolean, wantDgn As Boolean
     Dim fn As String, nm As String, i As Long, ch As String, prevU As Boolean, outF As String, okPdf As Boolean
     Dim content As clsSheetBuilder, border As clsSheetBuilder, meta As Object, msgs As String, txt As String
-    Dim mName As String, note As String, n As Long, emsg As String
+    Dim mName As String, note As String, n As Long, emsg As String, backM As String
     Set dsn = mDesign
     If dsn Is Nothing Then Exit Sub
     CommitPending
@@ -3820,7 +3854,12 @@ Private Sub ExportPlanSheet()
     End If
     If wantDgn Then
         If Not W_Init(CStr(vals.Item("units"))) Then Err.Raise vbObjectError + 520, , W_LastError
+        backM = ActiveModelReference.Name
         n = modSheet.WritePlanSheetDgn(content, border, meta, vals, CStr(vals.Item("units")), mName, note)
+        mHistory.Add New Collection
+        mHistLbl.Add "Sheet"
+        mHistModel.Add mName & "|" & backM
+        UpdateUndoBtn
         If Len(msgs) > 0 Then msgs = msgs & "; "
         msgs = msgs & "sheet model '" & mName & "' (" & CStr(n) & " elements, 1"" = " & CStr(CLng(meta.Item("S"))) & "', " & note & ")"
         On Error Resume Next

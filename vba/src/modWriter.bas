@@ -758,20 +758,30 @@ End Function
 ' ==========================================================================
 '  Delete (Python delete)
 ' ==========================================================================
-Public Function W_Delete(ids As Collection) As Long
-    Dim v As Variant, e As Element, n As Long
+' Deletes from the named model the elements were placed in (default: the active model), whatever
+' model is active - e.g. the basin can be removed while a 2D plan-sheet model is active.
+Public Function W_Delete(ids As Collection, Optional ByVal modelName As String = "") As Long
+    Dim v As Variant, e As Element, n As Long, m As ModelReference
     n = 0
     If ids Is Nothing Then
         W_Delete = 0
         Exit Function
     End If
+    Set m = ActiveModelReference
+    If Len(modelName) > 0 Then
+        Set m = W_FindModel(modelName)
+        If m Is Nothing Then
+            W_Delete = 0
+            Exit Function
+        End If
+    End If
     For Each v In ids
         Set e = Nothing
         On Error Resume Next
-        Set e = ActiveModelReference.GetElementByID(DLongFromString(CStr(v)))
+        Set e = m.GetElementByID(DLongFromString(CStr(v)))
         If Err.Number = 0 Then
             If Not e Is Nothing Then
-                ActiveModelReference.RemoveElement e
+                m.RemoveElement e
                 If Err.Number = 0 Then n = n + 1
             End If
         End If
@@ -832,6 +842,42 @@ Failed:
     errD = Err.Description
     ActiveSettings.AnnotationScaleEnabled = wasOn
     Err.Raise errN, errS, errD
+End Function
+
+Public Function W_FindModel(ByVal nm As String) As ModelReference
+    Dim mm As ModelReference
+    For Each mm In ActiveDesignFile.Models
+        If StrComp(mm.Name, nm, vbTextCompare) = 0 Then
+            Set W_FindModel = mm
+            Exit Function
+        End If
+    Next mm
+End Function
+
+' Python _delete_sheet_model: MicroStation cannot delete the active model, so switch back to the
+' model that was active before the sheet was made first. Returns "" on success, else the reason.
+Public Function W_DeleteSheetModel(ByVal nm As String, ByVal backName As String) As String
+    Dim m As ModelReference, bk As ModelReference
+    Set m = W_FindModel(nm)
+    If m Is Nothing Then
+        W_DeleteSheetModel = "Sheet model '" & nm & "' was already deleted or renamed."
+        Exit Function
+    End If
+    On Error GoTo Failed
+    If StrComp(ActiveModelReference.Name, m.Name, vbTextCompare) = 0 Then
+        Set bk = W_FindModel(backName)
+        If bk Is Nothing Then Set bk = ActiveDesignFile.Models(1)
+        If StrComp(bk.Name, m.Name, vbTextCompare) = 0 Then
+            W_DeleteSheetModel = "No other model to switch to."
+            Exit Function
+        End If
+        bk.Activate
+    End If
+    ActiveDesignFile.Models.Delete m
+    W_DeleteSheetModel = ""
+    Exit Function
+Failed:
+    W_DeleteSheetModel = Err.Description
 End Function
 
 Private Function wrModelExists(ByVal nm As String) As Boolean

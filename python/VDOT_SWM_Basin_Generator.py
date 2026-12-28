@@ -3284,14 +3284,28 @@ class MstnWriter(object):
                     finish(eeh, rgb, 0, "Calc table - text")
         return ids
 
-    def delete(self, ids):
+    @staticmethod
+    def delete(ids, model_id=None):
+        """Delete elements by id from the model they were placed in (default: the active model).
+        Works whatever model is active (e.g. a 2D plan-sheet model)."""
+        mref = ISessionMgr.GetActiveDgnModelRef()
+        model = mref.GetDgnModel()
+        if model_id is not None and model_id != model.GetModelId():
+            try:
+                lr = ISessionMgr.GetActiveDgnFile().LoadRootModelById(model_id, True)
+                model = lr[1] if isinstance(lr, tuple) else lr
+                mref = model
+            except Exception:
+                return 0
+            if model is None:
+                return 0
         n = 0
         for eid in ids:
             try:
-                ref = self.model.FindElementByID(eid)
+                ref = model.FindElementByID(eid)
                 if ref is None:
                     continue
-                EditElementHandle(ref, self.modelRef).DeleteFromModel()
+                EditElementHandle(ref, mref).DeleteFromModel()
                 n += 1
             except Exception:
                 pass
@@ -5659,7 +5673,7 @@ class MainWindow(QWidget):
                                              gg, d.p["ct_text_h"], level_key="SWM-Contour-Existing")
                 n_ct += len(eids)
                 ids = ids + eids
-            self.history.append((ids, "Basin"))
+            self.history.append((ids, "Basin", writer.model.GetModelId()))
             self._update_undo()
             n_off = 0
             if d.p["levels_off"]:
@@ -5736,7 +5750,7 @@ class MainWindow(QWidget):
             h = max(float(d.p["tbl_text_h"]), 0.01)
             gg = (int(time.time()) + 1) % 2000000000
             ids = writer.write_table(prims, X0, Y0, Z0, h, gg)
-            self.history.append((ids, "Table"))
+            self.history.append((ids, "Table", writer.model.GetModelId()))
             self._update_undo()
             self._scol(self.status, "#3FB950")
             self.status.setText("Calculation table placed: %d elements, %.0f x %.0f ft on level %s (graphic group %d)." %
@@ -5752,19 +5766,68 @@ class MainWindow(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
 
+    @staticmethod
+    def _hist_label(entry):
+        what = entry[1]
+        if what == "Sheet":
+            return "sheet model '%s'" % entry[0]
+        return "basin" if what == "Basin" else "calculation table"
+
     def remove_last(self):
         if not self.history or not HAVE_MSTN:
             self.status.setText("Nothing to remove.")
             return
-        ids, what = self.history[-1]
-        label = "basin" if what == "Basin" else "calculation table"
-        if QMessageBox.question(self, APP_TITLE, "Remove the last placed %s (%d elements)?" % (label, len(ids))) != QMessageBox.Yes:
+        entry = self.history[-1]
+        label = self._hist_label(entry)
+        if entry[1] == "Sheet":
+            q = "Delete the %s?" % label
+        else:
+            q = "Remove the last placed %s (%d elements)?" % (label, len(entry[0]))
+        if QMessageBox.question(self, APP_TITLE, q) != QMessageBox.Yes:
             return
         self.history.pop()
-        n = MstnWriter(self.values()["units"]).delete(ids)
         self._update_undo()
+        if entry[1] == "Sheet":
+            self._delete_sheet_model(entry)
+            return
+        n = MstnWriter.delete(entry[0], entry[2] if len(entry) > 2 else None)
         self._scol(self.status, "#8B949E")
         self.status.setText("Removed the last %s (%d elements)." % (label, n))
+
+    def _delete_sheet_model(self, entry, tries=0):
+        """Delete a plan-sheet model. MicroStation cannot delete the active model, so switch back to
+        the model that was active before the sheet was made and retry once the switch has happened."""
+        name, _, mid, back = entry
+        f = ISessionMgr.GetActiveDgnFile()
+        if f.FindModelIdByName(name) != mid:
+            self._scol(self.status, "#D29922")
+            self.status.setText("Sheet model '%s' was already deleted or renamed." % name)
+            return
+        if ISessionMgr.GetActiveDgnModelRef().GetDgnModel().GetModelId() == mid:
+            if tries == 0:
+                PyCadInputQueue.SendKeyin('MODEL ACTIVE "%s"' % back)
+            if tries < 100:
+                QTimer.singleShot(30, lambda: self._delete_sheet_model(entry, tries + 1))
+                return
+            self._scol(self.status, "#F85149")
+            self.status.setText("Could not leave the sheet model - activate another model and try again.")
+            self.history.append(entry)
+            self._update_undo()
+            return
+        rc = -1
+        try:
+            lr = f.LoadRootModelById(mid, True)
+            rc = f.DeleteModel(lr[1] if isinstance(lr, tuple) else lr)
+        except Exception as ex:
+            rc = str(ex)
+        if rc == 0:
+            self._scol(self.status, "#8B949E")
+            self.status.setText("Deleted the sheet model '%s'." % name)
+        else:
+            self._scol(self.status, "#F85149")
+            self.status.setText("Could not delete the sheet model '%s' (%s)." % (name, rc))
+            self.history.append(entry)
+            self._update_undo()
 
     def _update_undo(self):
         b = getattr(self, "b_undo", None)
@@ -5774,7 +5837,7 @@ class MainWindow(QWidget):
             what = self.history[-1][1]
             b.setText("Remove Last (%s)" % what)
             b.setToolTip("Delete the %s placed last (%d placement(s) can be removed)" % (
-                "basin" if what == "Basin" else "calculation table", len(self.history)))
+                self._hist_label(self.history[-1]), len(self.history)))
         else:
             b.setText("Remove Last")
             b.setToolTip("Nothing placed yet in this session")
@@ -5813,7 +5876,12 @@ class MainWindow(QWidget):
                 ok, out = write_plan_sheet_pdf(bd.prims + sb.prims, fn, v["sh_size"])
                 msgs.append(("PDF saved: %s" if ok else "no PDF printer (Edge / Chrome) - HTML saved: %s") % out)
             if want_dgn:
+                back = ISessionMgr.GetActiveDgnModelRef().GetDgnModel().GetModelName()
                 name, n, note = write_plan_sheet_dgn(sb, bd, meta, v, v["units"])
+                mid = ISessionMgr.GetActiveDgnFile().FindModelIdByName(name)
+                if mid >= 0:
+                    self.history.append((name, "Sheet", mid, str(back)))
+                    self._update_undo()
                 msgs.append("sheet model '%s' (%d elements, 1\" = %d', %s)" % (name, n, meta["S"], note))
                 try:
                     PyCadInputQueue.SendKeyin('MODEL ACTIVE "%s"' % name)

@@ -31,7 +31,8 @@ Private zlo As Double, zhi As Double, dsA As Double, dsB As Double
 Private AX0 As Double, AY0 As Double, AW As Double, AH As Double, BX0 As Double, BW As Double
 Private FX0 As Double, FY0 As Double, FX1 As Double, FY1 As Double
 Private pcx As Double, pcy As Double, pcxW As Double, pcyW As Double
-Private mXsMin As Double, mXsMax As Double, mBy0 As Double, mBy1 As Double
+Private mXsMin As Double, mXsMax As Double, mBy0 As Double, mBy1 As Double   ' plan extents, local feet
+Private mCa As Double, mSa As Double, mRotDeg As Double   ' plan is drawn north-up (local -> world orientation)
 Private mXminT As Double, mXmaxT As Double, mYminT As Double, mYmaxT As Double
 Private mApPts As Collection               ' sheet points inside the outlet apron (leader obstacles)
 Private mSpPoly As Variant                 ' Empty or 4 P2 (local feet)
@@ -419,7 +420,28 @@ End Function
 
 ' ---- coordinate maps ----
 Private Function MP(ByVal x As Double, ByVal y As Double) As Variant
-    MP = P2(pcx + (x - pcxW) / mS, pcy + (y - pcyW) / mS)
+    Dim u As Double, v As Double
+    u = x * mCa - y * mSa: v = x * mSa + y * mCa
+    MP = P2(pcx + (u - pcxW) / mS, pcy + (v - pcyW) / mS)
+End Function
+
+' local direction -> sheet direction
+Private Function DV(ByVal x As Double, ByVal y As Double) As Variant
+    DV = P2(x * mCa - y * mSa, x * mSa + y * mCa)
+End Function
+
+' local text angle -> readable sheet angle
+Private Function TA(ByVal ang As Double) As Double
+    Dim a As Double
+    a = ang + mRotDeg
+    a = a - 360# * Int(a / 360#)
+    If a > 180# Then a = a - 360#
+    If a > 90# Then
+        a = a - 180#
+    ElseIf a <= -90# Then
+        a = a + 180#
+    End If
+    TA = a
 End Function
 
 Private Function AP(ByVal x As Double, ByVal z As Double) As Variant
@@ -755,16 +777,22 @@ End Function
 Private Sub ShPlanFrame()
     Dim PW As Double, PH As Double, toe As Variant, n As Long, i As Long, es As Variant, c As Variant
     Dim de As Variant, ne As Variant, B As Double, ww As Double, sg As Variant, q(0 To 3) As Variant
-    Dim bx0 As Double, bx1 As Double, sc As Variant
+    Dim bx0 As Double, bx1 As Double, sc As Variant, ext As Collection, pt As Variant, u As Double, v As Double
+    Dim by0 As Double, by1 As Double, first As Boolean
+    mRotDeg = pD("rotation")
+    mCa = Cos(Rad(mRotDeg)): mSa = Sin(Rad(mRotDeg))
+    Set ext = New Collection
     FX0 = 2.4: FY0 = MinD(9#, AY0 + AH + 1.55): FX1 = 20.9: FY1 = 20.8
     PW = FX1 - FX0: PH = FY1 - FY0
     toe = mD.toe
     n = modGeom.NPts(toe)
-    bx0 = mD.x_end + mLa: bx1 = bx0
-    mBy0 = toe(0)(1): mBy1 = mBy0
+    ext.Add P2(mD.x_end + mLa, 0#)
+    If mLa > 0 Then
+        ext.Add P2(mD.x_end + mLa, -(3# * mD.Dia + mLa) / 2#)
+        ext.Add P2(mD.x_end + mLa, (3# * mD.Dia + mLa) / 2#)
+    End If
     For i = 0 To n - 1
-        bx0 = MinD(bx0, toe(i)(0)): bx1 = MaxD(bx1, toe(i)(0))
-        mBy0 = MinD(mBy0, toe(i)(1)): mBy1 = MaxD(mBy1, toe(i)(1))
+        ext.Add P2(toe(i)(0), toe(i)(1))
     Next i
     mSpPoly = Empty
     If IsArray(mD.es_geom) Then
@@ -774,21 +802,32 @@ Private Sub ShPlanFrame()
         sg = Array(Array(-1, -1), Array(1, -1), Array(1, 1), Array(-1, 1))
         For i = 0 To 3
             q(i) = P2(c(0) + de(0) * sg(i)(0) * B / 2 + ne(0) * sg(i)(1) * ww, c(1) + de(1) * sg(i)(0) * B / 2 + ne(1) * sg(i)(1) * ww)
-            bx0 = MinD(bx0, q(i)(0)): bx1 = MaxD(bx1, q(i)(0))
-            mBy0 = MinD(mBy0, q(i)(1)): mBy1 = MaxD(mBy1, q(i)(1))
+            ext.Add q(i)
         Next i
         mSpPoly = Array(q(0), q(1), q(2), q(3))
     End If
-    mXsMin = bx0: mXsMax = bx1
+    first = True
+    For Each pt In ext
+        u = pt(0) * mCa - pt(1) * mSa: v = pt(0) * mSa + pt(1) * mCa
+        If first Then
+            mXsMin = pt(0): mXsMax = pt(0): mBy0 = pt(1): mBy1 = pt(1)
+            bx0 = u: bx1 = u: by0 = v: by1 = v
+            first = False
+        Else
+            mXsMin = MinD(mXsMin, pt(0)): mXsMax = MaxD(mXsMax, pt(0))
+            mBy0 = MinD(mBy0, pt(1)): mBy1 = MaxD(mBy1, pt(1))
+            bx0 = MinD(bx0, u): bx1 = MaxD(bx1, u): by0 = MinD(by0, v): by1 = MaxD(by1, v)
+        End If
+    Next pt
     sc = PLAN_SCALES()
     mS = sc(UBound(sc))
     For i = 0 To UBound(sc)
-        If (bx1 - bx0) / sc(i) <= PW - 3.6 And (mBy1 - mBy0) / sc(i) <= PH - 2.8 Then
+        If (bx1 - bx0) / sc(i) <= PW - 3.6 And (by1 - by0) / sc(i) <= PH - 2.8 Then
             mS = sc(i)
             Exit For
         End If
     Next i
-    pcxW = (bx0 + bx1) / 2#: pcyW = (mBy0 + mBy1) / 2#
+    pcxW = (bx0 + bx1) / 2#: pcyW = (by0 + by1) / 2#
     pcx = (FX0 + FX1) / 2#: pcy = (FY0 + FY1) / 2# + 0.1
     sb.rect FX0, FY0, FX1, FY1, 1
 End Sub
@@ -805,8 +844,15 @@ Private Sub ShPlanContours()
     majN = CLng(Fix(pD("ct_major")))
     If majN < 1 Then majN = 1
     stp = MaxD(1#, 0.12 * mS)
-    wx0 = pcxW - (pcx - FX0) * mS: wx1 = pcxW + (FX1 - pcx) * mS
-    wy0 = pcyW - (pcy - FY0) * mS: wy1 = pcyW + (FY1 - pcy) * mS
+    ' plan window back in local coordinates (bounding box of its four corners)
+    wx0 = 1E+30: wx1 = -1E+30: wy0 = 1E+30: wy1 = -1E+30
+    For Each ii In Array(FX0, FX1)
+        For Each jj In Array(FY0, FY1)
+            X = pcxW + (ii - pcx) * mS: Y = pcyW + (jj - pcy) * mS
+            mx = X * mCa + Y * mSa: my = -X * mSa + Y * mCa
+            wx0 = MinD(wx0, mx): wx1 = MaxD(wx1, mx): wy0 = MinD(wy0, my): wy1 = MaxD(wy1, my)
+        Next jj
+    Next ii
     nx = CLng(Ceil((wx1 - wx0) / stp)) + 1
     ny = CLng(Ceil((wy1 - wy0) / stp)) + 1
     ReDim gxs(0 To nx): ReDim gys(0 To ny): ReDim zz(0 To nx, 0 To ny)
@@ -869,7 +915,7 @@ NextCell:
             pp = MP(it(0), it(1))
             X = pp(0): Y = pp(1)
             If FX0 + 0.2 < X And X < FX1 - 0.2 And FY0 + 0.15 < Y And Y < FY1 - 0.15 Then
-                sb.tx X, Y, it(4), 0.07, it(3), "CM", LV_EXIST, "i", False
+                sb.tx X, Y, it(4), 0.07, TA(it(3)), "CM", LV_EXIST, "i", False
             End If
         Next it
     End If
@@ -881,7 +927,7 @@ NextCell:
     Next it
     For Each it In ann(1)
         pp = MP(it(0), it(1))
-        sb.tx pp(0), pp(1), it(4), 0.075, it(3), "CM", LV_PROP, "i", False
+        sb.tx pp(0), pp(1), it(4), 0.075, TA(it(3)), "CM", LV_PROP, "i", False
     Next it
 End Sub
 
@@ -907,6 +953,18 @@ Private Function SortedCands(ByVal iv As Double) As Variant
     SortedCands = v
 End Function
 
+' Section cut line between two local points, clipped to the plan frame (inset 0.35").
+Private Function CutLine(ByVal x0 As Double, ByVal y0 As Double, ByVal x1 As Double, ByVal y1 As Double) As Variant
+    Dim a As Variant, b As Variant, pcs As Collection, pc As Variant
+    a = MP(x0, y0): b = MP(x1, y1)
+    Set pcs = ClipPolylineRect(Array(a, b), FX0 + 0.35, FY0 + 0.35, FX1 - 0.35, FY1 - 0.35)
+    If pcs.Count > 0 Then
+        pc = pcs(1)
+        a = pc(LBound(pc)): b = pc(UBound(pc))
+    End If
+    CutLine = Array(a(0), a(1), b(0), b(1))
+End Function
+
 ' Grading limits, embankment, forebay, spillway, riser, barrel, apron, north arrow, section cut lines.
 Private Sub ShPlanFeatures()
     Dim xf As Double, R0 As Variant, n As Long, i As Long, i2 As Long, yy As Collection, ymn As Double, ymx As Double
@@ -915,7 +973,7 @@ Private Sub ShPlanFeatures()
     Dim nvx As Double, nvy As Double, pvx As Double, pvy As Double, tipX As Double, tipY As Double
     Dim baseX As Double, baseY As Double, notX As Double, notY As Double, toe As Variant, v As Variant
     Dim txa As Double, txb As Double, tya As Double, tyb As Double, cut As Variant, e As Variant, lab As String
-    Dim dvx As Double, dvy As Double, tX_ As Double, tY_ As Double
+    Dim dvx As Double, dvy As Double, tX_ As Double, tY_ As Double, dA As Variant, dB As Variant
     PlanPl mD.toe, 1, 3, LV_PROP, True
     PlanPl mD.crest_out, 3, 0, LV_EMB, True
     PlanPl mD.R_top_in, 3, 0, LV_EMB, True
@@ -978,10 +1036,9 @@ Private Sub ShPlanFeatures()
     End If
     pp = MP(0#, 0#)
     sb.tx pp(0), pp(1), "BTM ELEV." & vbLf & "=" & F(pD("z_bot"), 2), 0.1, 0, "CM", LV_TEXT
-    ' north arrow (local north = (sin rot, cos rot) in the basin frame)
-    rot = Rad(pD("rotation"))
-    nvx = Sin(rot): nvy = Cos(rot)
-    pvx = nvy: pvy = -nvx
+    ' north arrow (the plan is drawn north-up)
+    nvx = 0#: nvy = 1#
+    pvx = 1#: pvy = 0#
     ncx = 22.35: ncy = 19.55
     tipX = ncx + nvx * 0.75: tipY = ncy + nvy * 0.75
     baseX = ncx - nvx * 0.55: baseY = ncy - nvy * 0.55
@@ -1001,11 +1058,10 @@ Private Sub ShPlanFeatures()
         End If
     Next i
     tbBox = Array(txa, tya, txb, tyb)
-    pp = MP(mXsMin - 15#, 0#): eaX = MaxD(pp(0), FX0 + 0.35): eaY = pp(1)
-    pp = MP(mXsMax + 15#, 0#): ebX = MinD(pp(0), FX1 - 0.35): ebY = pp(1)
-    pp = MP(mXB, mBy0 - 15#): faX = pp(0): faY = MaxD(pp(1), FY0 + 0.35)
-    pp = MP(mXB, mBy1 + 15#): fbX_ = pp(0): fbY_ = MinD(pp(1), FY1 - 0.35)
-    For Each cut In Array(Array(eaX, eaY, ebX, ebY, "A", 0#, 1#), Array(faX, faY, fbX_, fbY_, "B", -1#, 0#))
+    cut = CutLine(mXsMin - 15#, 0#, mXsMax + 15#, 0#): eaX = cut(0): eaY = cut(1): ebX = cut(2): ebY = cut(3)
+    cut = CutLine(mXB, mBy0 - 15#, mXB, mBy1 + 15#): faX = cut(0): faY = cut(1): fbX_ = cut(2): fbY_ = cut(3)
+    dA = DV(0#, 1#): dB = DV(-1#, 0#)
+    For Each cut In Array(Array(eaX, eaY, ebX, ebY, "A", dA(0), dA(1)), Array(faX, faY, fbX_, fbY_, "B", dB(0), dB(1)))
         sb.pl Array(P2(cut(0), cut(1)), P2(cut(2), cut(3))), 2, 4, LV_SHEET
         lab = cut(4): dvx = cut(5): dvy = cut(6)
         For Each e In Array(P2(cut(0), cut(1)), P2(cut(2), cut(3)))
@@ -1063,10 +1119,12 @@ Private Sub ShPlanLeaders()
     Next it
     ' structure callout ovals
     Set ovals = New Collection
-    ovals.Add Array(MP(mD.riser_x, -mWo / 2), mStd, 0#, -1#)
+    pp = DV(0#, -1#)
+    ovals.Add Array(MP(mD.riser_x, -mWo / 2), mStd, pp(0), pp(1))
     If IsArray(mD.es_geom) Then
         es = mD.es_geom
-        ovals.Add Array(MP(es(0)(0), es(0)(1)), "ES-1", es(2)(0), es(2)(1))
+        pp = DV(es(2)(0), es(2)(1))
+        ovals.Add Array(MP(es(0)(0), es(0)(1)), "ES-1", pp(0), pp(1))
     End If
     For Each it In ovals
         pp = it(0)

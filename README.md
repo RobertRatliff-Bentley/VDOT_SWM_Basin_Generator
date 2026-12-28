@@ -24,7 +24,7 @@ Two equivalent editions are included. They share the same UI, the same calculati
 - Proposed and existing contours with labels.
 - Item types on the water surfaces, contours and cutoff trench (elevation and related calculation).
 - Export a PDF design report with the plan, section and calculation-table images plus every calculation, check and the stage-storage table.
-- Build a **VDOT plan sheet** (*Plan Sheet...* button): plan, Sections A-A and B-B with WQV / 10-yr / 100-yr water surfaces, the Basin Data table, legend, notes and scale bars. Output is a PDF and/or a DGN sheet model that uses the VDOT border in `VDOT_Plan_Sheet_Border.dgn` (keep it beside the script or `.mvba`).
+- Build a **VDOT plan sheet** (*Plan Sheet...* button): plan, Sections A-A and B-B with WQV / 10-yr / 100-yr water surfaces, the Basin Data table, legend, notes and scale bars. The plan is always drawn north-up (matching the design file), whatever the basin rotation. Output is a PDF and/or a DGN sheet model that uses the VDOT border in `VDOT_Plan_Sheet_Border.dgn` (keep it beside the script or `.mvba`).
 - Save, load and reset designs as `.json` files, and set the basin origin with *Pick Origin Point* (no AOI shape needed).
 - Out-of-order stage elevations get a red border and a tooltip. Override fields show **Auto** when computed.
 - Click a PASS / WARN / FAIL chip to filter the compliance list. Double-click a check to jump to its input.

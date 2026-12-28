@@ -6756,17 +6756,42 @@ def build_plan_sheet(d, info=None):
     # ---------------- plan view: scale and window
     FX0, FY0, FX1, FY1 = 2.4, min(9.0, AY0 + AH + 1.55), 20.9, 20.8
     PW, PH = FX1 - FX0, FY1 - FY0
-    xs = [q[0] for q in d.toe] + [d.x_end + La]
-    ys = [q[1] for q in d.toe]
+    # The plan is drawn north-up: local basin coordinates are turned by the flow-axis rotation
+    # (same as to_world), so the sheet matches the design file orientation.
+    rot = math.radians(p["rotation"])
+    ca, sa = math.cos(rot), math.sin(rot)
+    rot_deg = math.degrees(rot)
+
+    def RT(x, y):
+        return (x * ca - y * sa, x * sa + y * ca)
+
+    def DV(v):
+        return RT(v[0], v[1])
+
+    def TA(ang):
+        a_ = (ang + rot_deg) % 360.0
+        if a_ > 180.0:
+            a_ -= 360.0
+        if a_ > 90.0:
+            a_ -= 180.0
+        elif a_ <= -90.0:
+            a_ += 180.0
+        return a_
+    ext = [(q[0], q[1]) for q in d.toe] + [(d.x_end + La, 0.0)]
+    if La > 0:
+        ext += [(d.x_end + La, -(3.0 * d.D + La) / 2), (d.x_end + La, (3.0 * d.D + La) / 2)]
     sp_poly = None
     if d.es_geom:
         c, de, ne, B, mm = d.es_geom
         ww = p["top_w"] / 2.0 + 12.0
         sp_poly = [(c[0] + de[0] * sl * B / 2 + ne[0] * sn * ww, c[1] + de[1] * sl * B / 2 + ne[1] * sn * ww)
                    for (sl, sn) in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-        xs += [q[0] for q in sp_poly]
-        ys += [q[1] for q in sp_poly]
-    bx0, bx1, by0, by1 = min(xs), max(xs), min(ys), max(ys)
+        ext += sp_poly
+    lx0, lx1 = min(q[0] for q in ext), max(q[0] for q in ext)
+    ly0, ly1 = min(q[1] for q in ext), max(q[1] for q in ext)
+    ext_r = [RT(*q) for q in ext]
+    bx0, bx1 = min(q[0] for q in ext_r), max(q[0] for q in ext_r)
+    by0, by1 = min(q[1] for q in ext_r), max(q[1] for q in ext_r)
     S = PLAN_SCALES[-1]
     for s_ in PLAN_SCALES:
         if (bx1 - bx0) / s_ <= PW - 3.6 and (by1 - by0) / s_ <= PH - 2.8:
@@ -6776,9 +6801,13 @@ def build_plan_sheet(d, info=None):
     pcx, pcy = (FX0 + FX1) / 2.0, (FY0 + FY1) / 2.0 + 0.1
 
     def M(x, y):
-        return (pcx + (x - cx) / S, pcy + (y - cy) / S)
-    wx0, wx1 = cx - (pcx - FX0) * S, cx + (FX1 - pcx) * S
-    wy0, wy1 = cy - (pcy - FY0) * S, cy + (FY1 - pcy) * S
+        u, v = RT(x, y)
+        return (pcx + (u - cx) / S, pcy + (v - cy) / S)
+    # plan window back in local coordinates (bounding box of its four corners)
+    wcor = [(cx + (X - pcx) * S, cy + (Y - pcy) * S) for X in (FX0, FX1) for Y in (FY0, FY1)]
+    wloc = [(u * ca + v * sa, -u * sa + v * ca) for (u, v) in wcor]
+    wx0, wx1 = min(q[0] for q in wloc), max(q[0] for q in wloc)
+    wy0, wy1 = min(q[1] for q in wloc), max(q[1] for q in wloc)
 
     def plan_pl(pts, w=1, style=0, layer=LV_SHEET, closed=False, fill=None):
         pts2 = [M(q[0], q[1]) for q in pts]
@@ -6832,7 +6861,7 @@ def build_plan_sheet(d, info=None):
         for (x, y, z, ang, t, major) in elabels:
             X, Y = M(x, y)
             if FX0 + 0.2 < X < FX1 - 0.2 and FY0 + 0.15 < Y < FY1 - 0.15:
-                sb.tx(X, Y, t, 0.07, ang, "CM", LV_EXIST, occupy=False)
+                sb.tx(X, Y, t, 0.07, TA(ang), "CM", LV_EXIST, occupy=False)
 
     # proposed contours
     mode = p["ct_label"] if not p["ct_label"].startswith("No") else "Major contours only"
@@ -6841,7 +6870,7 @@ def build_plan_sheet(d, info=None):
         plan_pl(pl, 2 if major else 1, 0, LV_PROP)
     for (x, y, z, ang, t, major) in plabels:
         X, Y = M(x, y)
-        sb.tx(X, Y, t, 0.075, ang, "CM", LV_PROP, occupy=False)
+        sb.tx(X, Y, t, 0.075, TA(ang), "CM", LV_PROP, occupy=False)
 
     # grading limits, embankment crest
     plan_pl(d.toe, 1, 3, LV_PROP, True)
@@ -6891,10 +6920,9 @@ def build_plan_sheet(d, info=None):
 
     sb.tx(*M(0.0, 0.0), s="BTM ELEV.\n=%.2f" % p["z_bot"], h=0.1, just="CM", layer=LV_TEXT)
 
-    # north arrow (local north = (sin rot, cos rot) in the basin frame)
-    rot = math.radians(p["rotation"])
-    nv = (math.sin(rot), math.cos(rot))
-    pv = (nv[1], -nv[0])
+    # north arrow (the plan is drawn north-up)
+    nv = (0.0, 1.0)
+    pv = (1.0, 0.0)
     ncx, ncy = 22.35, 19.55
     tip = (ncx + nv[0] * 0.75, ncy + nv[1] * 0.75)
     base = (ncx - nv[0] * 0.55, ncy - nv[1] * 0.55)
@@ -6908,15 +6936,16 @@ def build_plan_sheet(d, info=None):
     tsy = [M(*q)[1] for q in toe2]
     txa, txb, tya, tyb = min(tsx), max(tsx), min(tsy), max(tsy)
     tb_box = (txa, tya, txb, tyb)
-    ea = M(min(xs) - 15.0, 0.0)
-    eb = M(max(xs) + 15.0, 0.0)
-    ea = (max(ea[0], FX0 + 0.35), ea[1])
-    eb = (min(eb[0], FX1 - 0.35), eb[1])
-    fa = M(XB, by0 - 15.0)
-    fb_ = M(XB, by1 + 15.0)
-    fa = (fa[0], max(fa[1], FY0 + 0.35))
-    fb_ = (fb_[0], min(fb_[1], FY1 - 0.35))
-    for (a0, a1, lab, dv) in ((ea, eb, "A", (0.0, 1.0)), (fa, fb_, "B", (-1.0, 0.0))):
+    ins = (FX0 + 0.35, FY0 + 0.35, FX1 - 0.35, FY1 - 0.35)
+
+    def cut_line(p0, p1):
+        pcs = clip_polyline_rect([M(*p0), M(*p1)], *ins)
+        if pcs:
+            return pcs[0][0], pcs[0][-1]
+        return M(*p0), M(*p1)
+    ea, eb = cut_line((lx0 - 15.0, 0.0), (lx1 + 15.0, 0.0))
+    fa, fb_ = cut_line((XB, ly0 - 15.0), (XB, ly1 + 15.0))
+    for (a0, a1, lab, dv) in ((ea, eb, "A", DV((0.0, 1.0))), (fa, fb_, "B", DV((-1.0, 0.0)))):
         sb.pl([a0, a1], 2, 4, LV_SHEET)
         for e in (a0, a1):
             t_ = (e[0] + dv[0] * 0.28, e[1] + dv[1] * 0.28)
@@ -6952,10 +6981,10 @@ def build_plan_sheet(d, info=None):
         sb.place_leader(tg, s, pl_region, 0.085, LV_TEXT, avoid, cut_pts)
 
     # structure callout ovals
-    ovals = [(M(d.riser_x, -wo / 2), riser_std, (0.0, -1.0))]
+    ovals = [(M(d.riser_x, -wo / 2), riser_std, DV((0.0, -1.0)))]
     if d.es_geom:
         c, de, ne, B, mm = d.es_geom
-        ovals.append((M(c[0], c[1]), "ES-1", (ne[0], ne[1])))
+        ovals.append((M(c[0], c[1]), "ES-1", DV((ne[0], ne[1]))))
     for (P0, lab, dv) in ovals:
         ox, oy = P0[0] + dv[0] * 0.55, P0[1] + dv[1] * 0.55
         bxx = (ox - 0.4, oy - 0.15, ox + 0.4, oy + 0.15)

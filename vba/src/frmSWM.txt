@@ -1373,8 +1373,8 @@ Private Sub BuildFooter()
     Set btnTbl = NewButton(Me, ChrW(&H25A6) & "  Place Calc Table", 0, 0, 128, FOOT_H, "btn:tbl", "btn")
     Fnt btnTbl, 10, True, "Segoe UI Symbol"
     btnTbl.ControlTipText = "Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)"
-    Set btnUndo = NewButton(Me, "Remove Last", 0, 0, 128, FOOT_H, "btn:undo", "danger")
-    btnUndo.ControlTipText = "Remove the last basin or calculation table that was placed"
+    Set btnUndo = NewButton(Me, "Delete All", 0, 0, 128, FOOT_H, "btn:undo", "danger")
+    btnUndo.ControlTipText = "Delete every basin, calculation table and plan-sheet model placed this session"
     Set btnGen = NewButton(Me, "Generate 3D Basin", 0, 0, 126, FOOT_H, "btn:gen", "primary")
     Set btnClose = NewButton(Me, "Close", 0, 0, 64, FOOT_H, "btn:close", "btn")
 End Sub
@@ -2080,7 +2080,7 @@ Private Sub ButtonClick(ByVal nm As String)
         Case "sheet": ExportPlanSheet
         Case "shbrowse": BrowseBorder
         Case "tbl": PlaceTable
-        Case "undo": RemoveLast
+        Case "undo": DeleteAll
         Case "gen": DoGenerate
         Case "close"
             BeforeClose
@@ -3260,81 +3260,101 @@ TFail:
 End Sub
 
 ' ==========================================================================
-'  Remove last placement (Python remove_last)
+'  Delete everything placed this session (Python delete_all)
 ' ==========================================================================
-Private Sub RemoveLast()
-    Dim ids As Collection, n As Long, emsg As String, lbl As String, what As String, mdl As String
-    Dim parts() As String, r As String
+Private Sub DeleteAll()
+    Dim i As Long, n As Long, nSh As Long, emsg As String, what As String, mdl As String
+    Dim names As Object, back As String, nm As String, r As String, fails As String
+    Dim kL As Collection, kM As Collection, kI As Collection
     If mHistory.Count = 0 Then
-        SetStatus "Nothing to remove.", "#8B949E"
+        SetStatus "Nothing to delete.", "#8B949E"
         UpdateUndoBtn
         Exit Sub
     End If
-    Set ids = mHistory.Item(mHistory.Count)
-    what = LastHistLbl()
-    mdl = LastHistModel()
-    lbl = HistLabel(what, mdl)
-    If what = "Sheet" Then
-        If MsgBox("Delete the " & lbl & "?", vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then Exit Sub
-    ElseIf MsgBox("Remove the last placed " & lbl & " (" & CStr(ids.Count) & " elements)?", _
-                  vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then
-        Exit Sub
-    End If
-    mHistory.Remove mHistory.Count
-    If mHistLbl.Count > mHistory.Count Then mHistLbl.Remove mHistLbl.Count
-    If mHistModel.Count > mHistory.Count Then mHistModel.Remove mHistModel.Count
+    If MsgBox("Delete everything placed this session?" & vbLf & vbLf & HistSummary(vbLf), _
+              vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then Exit Sub
+    Set kI = mHistory: Set kL = mHistLbl: Set kM = mHistModel
+    Set mHistory = New Collection: Set mHistLbl = New Collection: Set mHistModel = New Collection
     UpdateUndoBtn
-    On Error GoTo RErr
-    If what = "Sheet" Then
-        parts = Split(mdl, "|")
-        r = W_DeleteSheetModel(parts(0), IIf(UBound(parts) >= 1, parts(UBound(parts)), ""))
-        If Len(r) = 0 Then
-            SetStatus "Deleted the " & lbl & ".", "#8B949E"
+    On Error GoTo DErr
+    ' 3D basin / table elements first - they are removed from their own model whatever model is active
+    Set names = CreateObject("Scripting.Dictionary")
+    names.CompareMode = vbTextCompare
+    For i = 1 To kI.Count
+        what = CStr(kL.Item(i))
+        mdl = CStr(kM.Item(i))
+        If what = "Sheet" Then
+            names(Split(mdl, "|")(0)) = True
         Else
-            SetStatus "Could not delete the " & lbl & ": " & r, "#D29922"
+            n = n + W_Delete(kI.Item(i), mdl)
         End If
-        Exit Sub
+    Next i
+    ' then the sheet models: switch to a model that is not being deleted (MicroStation cannot delete the active model)
+    back = ""
+    For i = 1 To kI.Count
+        mdl = CStr(kM.Item(i))
+        If CStr(kL.Item(i)) = "Sheet" And Len(back) = 0 Then
+            If UBound(Split(mdl, "|")) >= 1 Then
+                If Not names.Exists(Split(mdl, "|")(1)) Then back = Split(mdl, "|")(1)
+            End If
+        End If
+    Next i
+    If Len(back) = 0 Then back = ActiveDesignFile.Models(1).Name
+    For i = 1 To kI.Count
+        If CStr(kL.Item(i)) = "Sheet" Then
+            nm = Split(CStr(kM.Item(i)), "|")(0)
+            If Not W_FindModel(nm) Is Nothing Then
+                r = W_DeleteSheetModel(nm, back)
+                If Len(r) = 0 Then
+                    nSh = nSh + 1
+                Else
+                    fails = fails & IIf(Len(fails) > 0, ", ", "") & "'" & nm & "' (" & r & ")"
+                    mHistory.Add kI.Item(i): mHistLbl.Add "Sheet": mHistModel.Add kM.Item(i)
+                End If
+            End If
+        End If
+    Next i
+    UpdateUndoBtn
+    If Len(fails) > 0 Then
+        SetStatus "Deleted " & CStr(n) & " elements and " & CStr(nSh) & " sheet model(s); could not delete " & fails & ".", "#F85149"
+    Else
+        SetStatus "Deleted everything: " & CStr(n) & " basin/table elements and " & CStr(nSh) & " sheet model(s).", "#8B949E"
     End If
-    n = W_Delete(ids, mdl)
-    SetStatus "Removed the last " & lbl & " (" & CStr(n) & " elements).", "#8B949E"
     Exit Sub
-RErr:
+DErr:
     emsg = Err.Description
-    Resume RFail
-RFail:
-    SetStatus "Remove failed: " & emsg, "#F85149"
+    Resume DFail
+DFail:
+    UpdateUndoBtn
+    SetStatus "Delete failed: " & emsg, "#F85149"
 End Sub
 
-Private Function LastHistLbl() As String
-    LastHistLbl = "Basin"
-    If mHistory.Count > 0 And mHistLbl.Count >= mHistory.Count Then LastHistLbl = CStr(mHistLbl.Item(mHistory.Count))
+' Python _hist_summary: one line per kind, e.g. "2 basins (222 elements)".
+Private Function HistSummary(ByVal sep As String) As String
+    Dim i As Long, nB As Long, eB As Long, nT As Long, eT As Long, sh As String, nS As Long, out As String
+    For i = 1 To mHistory.Count
+        Select Case CStr(mHistLbl.Item(i))
+            Case "Basin": nB = nB + 1: eB = eB + mHistory.Item(i).Count
+            Case "Table": nT = nT + 1: eT = eT + mHistory.Item(i).Count
+            Case Else
+                nS = nS + 1
+                sh = sh & IIf(Len(sh) > 0, ", ", "") & "'" & Split(CStr(mHistModel.Item(i)) & "|", "|")(0) & "'"
+        End Select
+    Next i
+    If nB > 0 Then out = out & sep & ChrW(&H2022) & " " & nB & IIf(nB = 1, " basin", " basins") & " (" & eB & " elements)"
+    If nT > 0 Then out = out & sep & ChrW(&H2022) & " " & nT & IIf(nT = 1, " calculation table", " calculation tables") & " (" & eT & " elements)"
+    If nS > 0 Then out = out & sep & ChrW(&H2022) & " " & nS & IIf(nS = 1, " sheet model", " sheet models") & " (" & sh & ")"
+    HistSummary = Mid$(out, Len(sep) + 1)
 End Function
 
-Private Function LastHistModel() As String
-    LastHistModel = ""
-    If mHistory.Count > 0 And mHistModel.Count >= mHistory.Count Then LastHistModel = CStr(mHistModel.Item(mHistory.Count))
-End Function
-
-' Python _hist_label
-Private Function HistLabel(ByVal what As String, ByVal mdl As String) As String
-    Select Case what
-        Case "Basin": HistLabel = "basin"
-        Case "Table": HistLabel = "calculation table"
-        Case Else: HistLabel = "sheet model '" & Split(mdl & "|", "|")(0) & "'"
-    End Select
-End Function
-
-' Python _update_undo: "Remove Last (Basin)" / "(Table)" / "(Sheet)", disabled when nothing was placed.
+' Python _update_undo: "Delete All (n)", disabled when nothing was placed.
 Private Sub UpdateUndoBtn()
-    Dim what As String
     If btnUndo Is Nothing Then Exit Sub
     If mHistory.Count > 0 Then
-        what = LastHistLbl()
-        btnUndo.Caption = "Remove Last (" & what & ")"
-        btnUndo.ControlTipText = "Delete the " & HistLabel(what, LastHistModel()) & " placed last (" & _
-                                 CStr(mHistory.Count) & " placement(s) can be removed)"
+        btnUndo.Caption = "Delete All (" & CStr(mHistory.Count) & ")"
+        btnUndo.ControlTipText = "Delete everything placed this session: " & HistSummary("  ")
     Else
-        btnUndo.Caption = "Remove Last"
+        btnUndo.Caption = "Delete All"
         btnUndo.ControlTipText = "Nothing placed yet in this session"
     End If
     SetEnabledBtn btnUndo, mHistory.Count > 0, "danger"

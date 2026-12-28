@@ -28,7 +28,7 @@ Two equivalent editions are included. They share the same UI, the same calculati
 - Save, load and reset designs as `.json` files, and set the basin origin with *Pick Origin Point* (no AOI shape needed).
 - Out-of-order stage elevations get a red border and a tooltip. Override fields show **Auto** when computed.
 - Click a PASS / WARN / FAIL chip to filter the compliance list. Double-click a check to jump to its input.
-- *Remove Last* names what it will delete (basin or table) and asks to confirm.
+- *Delete All* removes every 3D basin, calculation table and plan-sheet model placed this session in one click, after a confirmation that lists them (it switches off an active sheet first).
 - Light and dark modes.
 
 ## VDOT Chapter 11 criteria checked

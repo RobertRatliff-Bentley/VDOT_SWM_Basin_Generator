@@ -854,8 +854,8 @@ Public Function W_FindModel(ByVal nm As String) As ModelReference
     Next mm
 End Function
 
-' Python _delete_sheet_model: MicroStation cannot delete the active model, so switch back to the
-' model that was active before the sheet was made first. Returns "" on success, else the reason.
+' Python _delete_sheet_models: MicroStation cannot delete the active model, so switch to backName
+' (a model that is not being deleted) first. Returns "" on success, else the reason.
 Public Function W_DeleteSheetModel(ByVal nm As String, ByVal backName As String) As String
     Dim m As ModelReference, bk As ModelReference
     Set m = W_FindModel(nm)

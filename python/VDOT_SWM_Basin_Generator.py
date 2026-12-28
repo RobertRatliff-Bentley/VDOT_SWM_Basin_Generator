@@ -4928,9 +4928,9 @@ class MainWindow(QWidget):
         self.b_tbl.setToolTip("Place a calculation table in the drawing: pick its upper-left corner in a view (reset cancels)")
         self.b_tbl.clicked.connect(self.place_table)
         self.b_tbl.setEnabled(HAVE_MSTN)
-        self.b_undo = QPushButton("Remove Last")
+        self.b_undo = QPushButton("Delete All")
         self.b_undo.setObjectName("danger")
-        self.b_undo.clicked.connect(self.remove_last)
+        self.b_undo.clicked.connect(self.delete_all)
         self._update_undo()
         self.b_gen = QPushButton("Generate 3D Basin")
         self.b_gen.setObjectName("primary")
@@ -5766,80 +5766,93 @@ class MainWindow(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
 
-    @staticmethod
-    def _hist_label(entry):
-        what = entry[1]
-        if what == "Sheet":
-            return "sheet model '%s'" % entry[0]
-        return "basin" if what == "Basin" else "calculation table"
+    def _hist_summary(self):
+        """Human-readable list of everything placed this session, e.g. ['2 basins (222 elements)', ...]."""
+        out = []
+        for what, one, many in (("Basin", "basin", "basins"), ("Table", "calculation table", "calculation tables")):
+            es = [e for e in self.history if e[1] == what]
+            if es:
+                out.append("%d %s (%d elements)" % (len(es), one if len(es) == 1 else many, sum(len(e[0]) for e in es)))
+        sh = [e[0] for e in self.history if e[1] == "Sheet"]
+        if sh:
+            out.append("%d sheet model%s (%s)" % (len(sh), "" if len(sh) == 1 else "s", ", ".join("'%s'" % n for n in sh)))
+        return out
 
-    def remove_last(self):
+    def delete_all(self):
+        """Delete everything this session placed: the 3D basin(s), calculation table(s) and plan-sheet model(s)."""
         if not self.history or not HAVE_MSTN:
-            self.status.setText("Nothing to remove.")
+            self.status.setText("Nothing to delete.")
             return
-        entry = self.history[-1]
-        label = self._hist_label(entry)
-        if entry[1] == "Sheet":
-            q = "Delete the %s?" % label
-        else:
-            q = "Remove the last placed %s (%d elements)?" % (label, len(entry[0]))
+        q = "Delete everything placed this session?\n\n\u2022 " + "\n\u2022 ".join(self._hist_summary())
         if QMessageBox.question(self, APP_TITLE, q) != QMessageBox.Yes:
             return
-        self.history.pop()
+        entries, self.history = list(self.history), []
         self._update_undo()
-        if entry[1] == "Sheet":
-            self._delete_sheet_model(entry)
-            return
-        n = MstnWriter.delete(entry[0], entry[2] if len(entry) > 2 else None)
-        self._scol(self.status, "#8B949E")
-        self.status.setText("Removed the last %s (%d elements)." % (label, n))
+        n = 0
+        for e in entries:
+            if e[1] != "Sheet":
+                n += MstnWriter.delete(e[0], e[2] if len(e) > 2 else None)
+        sheets = [e for e in entries if e[1] == "Sheet"]
+        names = set(e[0] for e in sheets)
+        back = next((e[3] for e in sheets if e[3] not in names), None)
+        if back is None:
+            try:
+                back = str(ISessionMgr.GetActiveDgnFile().GetModelItemById(0).GetModelName())
+            except Exception:
+                back = "Default"
+        self._delete_sheet_models(sheets, back, n)
 
-    def _delete_sheet_model(self, entry, tries=0):
-        """Delete a plan-sheet model. MicroStation cannot delete the active model, so switch back to
-        the model that was active before the sheet was made and retry once the switch has happened."""
-        name, _, mid, back = entry
+    def _delete_sheet_models(self, sheets, back, n_elems, tries=0):
+        """MicroStation cannot delete the active model, so switch to a non-sheet model first and
+        retry once the switch has happened, then delete every sheet model."""
         f = ISessionMgr.GetActiveDgnFile()
-        if f.FindModelIdByName(name) != mid:
-            self._scol(self.status, "#D29922")
-            self.status.setText("Sheet model '%s' was already deleted or renamed." % name)
-            return
-        if ISessionMgr.GetActiveDgnModelRef().GetDgnModel().GetModelId() == mid:
+        mids = set(e[2] for e in sheets)
+        if sheets and ISessionMgr.GetActiveDgnModelRef().GetDgnModel().GetModelId() in mids:
             if tries == 0:
                 PyCadInputQueue.SendKeyin('MODEL ACTIVE "%s"' % back)
             if tries < 100:
-                QTimer.singleShot(30, lambda: self._delete_sheet_model(entry, tries + 1))
+                QTimer.singleShot(30, lambda: self._delete_sheet_models(sheets, back, n_elems, tries + 1))
                 return
-            self._scol(self.status, "#F85149")
-            self.status.setText("Could not leave the sheet model - activate another model and try again.")
-            self.history.append(entry)
+            self.history.extend(sheets)
             self._update_undo()
+            self._scol(self.status, "#F85149")
+            self.status.setText("Deleted %d elements, but could not leave the sheet model - activate another model "
+                                "and click Delete All again." % n_elems)
             return
-        rc = -1
-        try:
-            lr = f.LoadRootModelById(mid, True)
-            rc = f.DeleteModel(lr[1] if isinstance(lr, tuple) else lr)
-        except Exception as ex:
-            rc = str(ex)
-        if rc == 0:
-            self._scol(self.status, "#8B949E")
-            self.status.setText("Deleted the sheet model '%s'." % name)
-        else:
-            self._scol(self.status, "#F85149")
-            self.status.setText("Could not delete the sheet model '%s' (%s)." % (name, rc))
-            self.history.append(entry)
+        done, failed = 0, []
+        for e in sheets:
+            name, _, mid = e[0], e[1], e[2]
+            if f.FindModelIdByName(name) != mid:
+                continue                    # already deleted or renamed by the user
+            rc = -1
+            try:
+                lr = f.LoadRootModelById(mid, True)
+                rc = f.DeleteModel(lr[1] if isinstance(lr, tuple) else lr)
+            except Exception as ex:
+                rc = str(ex)
+            if rc == 0:
+                done += 1
+            else:
+                failed.append((e, rc))
+        if failed:
+            self.history.extend(e for e, _ in failed)
             self._update_undo()
+            self._scol(self.status, "#F85149")
+            self.status.setText("Deleted %d elements and %d sheet model(s); could not delete %s." % (
+                n_elems, done, ", ".join("'%s' (%s)" % (e[0], rc) for e, rc in failed)))
+            return
+        self._scol(self.status, "#8B949E")
+        self.status.setText("Deleted everything: %d basin/table elements and %d sheet model(s)." % (n_elems, done))
 
     def _update_undo(self):
         b = getattr(self, "b_undo", None)
         if b is None:
             return
         if self.history:
-            what = self.history[-1][1]
-            b.setText("Remove Last (%s)" % what)
-            b.setToolTip("Delete the %s placed last (%d placement(s) can be removed)" % (
-                self._hist_label(self.history[-1]), len(self.history)))
+            b.setText("Delete All (%d)" % len(self.history))
+            b.setToolTip("Delete everything placed this session:\n\u2022 " + "\n\u2022 ".join(self._hist_summary()))
         else:
-            b.setText("Remove Last")
+            b.setText("Delete All")
             b.setToolTip("Nothing placed yet in this session")
         b.setEnabled(bool(self.history) and HAVE_MSTN)
 

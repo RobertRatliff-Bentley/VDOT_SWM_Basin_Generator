@@ -5783,7 +5783,8 @@ class MainWindow(QWidget):
         if not self.history or not HAVE_MSTN:
             self.status.setText("Nothing to delete.")
             return
-        q = "Delete everything placed this session?\n\n\u2022 " + "\n\u2022 ".join(self._hist_summary())
+        q = ("Delete everything placed this session?\n\n\u2022 " + "\n\u2022 ".join(self._hist_summary())
+             + "\n\nAll inputs will then be reset to their defaults.")
         if QMessageBox.question(self, APP_TITLE, q) != QMessageBox.Yes:
             return
         entries, self.history = list(self.history), []
@@ -5834,15 +5835,26 @@ class MainWindow(QWidget):
                 done += 1
             else:
                 failed.append((e, rc))
+        self._reset_after_delete()
         if failed:
             self.history.extend(e for e, _ in failed)
             self._update_undo()
             self._scol(self.status, "#F85149")
-            self.status.setText("Deleted %d elements and %d sheet model(s); could not delete %s." % (
+            self.status.setText("Deleted %d elements and %d sheet model(s); could not delete %s. Inputs reset to defaults." % (
                 n_elems, done, ", ".join("'%s' (%s)" % (e[0], rc) for e, rc in failed)))
             return
         self._scol(self.status, "#8B949E")
-        self.status.setText("Deleted everything: %d basin/table elements and %d sheet model(s)." % (n_elems, done))
+        self.status.setText("Deleted everything: %d basin/table elements and %d sheet model(s). "
+                            "Inputs reset to defaults." % (n_elems, done))
+
+    def _reset_after_delete(self):
+        """Put the dialog back to its start-up state: default inputs and no picked AOI / contour TIN."""
+        self.tin = None
+        self.aoi_area = None
+        self.tin_info.setText("No contours loaded.")
+        self.tin_info.setToolTip("")
+        self._scol(self.tin_info, "#8B949E")
+        self.apply_values(DEFAULTS)
 
     def _update_undo(self):
         b = getattr(self, "b_undo", None)

@@ -3271,7 +3271,8 @@ Private Sub DeleteAll()
         UpdateUndoBtn
         Exit Sub
     End If
-    If MsgBox("Delete everything placed this session?" & vbLf & vbLf & HistSummary(vbLf), _
+    If MsgBox("Delete everything placed this session?" & vbLf & vbLf & HistSummary(vbLf) & vbLf & vbLf & _
+              "All inputs will then be reset to their defaults.", _
               vbYesNo + vbQuestion, APP_TITLE) <> vbYes Then Exit Sub
     Set kI = mHistory: Set kL = mHistLbl: Set kM = mHistModel
     Set mHistory = New Collection: Set mHistLbl = New Collection: Set mHistModel = New Collection
@@ -3315,10 +3316,11 @@ Private Sub DeleteAll()
         End If
     Next i
     UpdateUndoBtn
+    ResetAfterDelete
     If Len(fails) > 0 Then
-        SetStatus "Deleted " & CStr(n) & " elements and " & CStr(nSh) & " sheet model(s); could not delete " & fails & ".", "#F85149"
+        SetStatus "Deleted " & CStr(n) & " elements and " & CStr(nSh) & " sheet model(s); could not delete " & fails & ". Inputs reset to defaults.", "#F85149"
     Else
-        SetStatus "Deleted everything: " & CStr(n) & " basin/table elements and " & CStr(nSh) & " sheet model(s).", "#8B949E"
+        SetStatus "Deleted everything: " & CStr(n) & " basin/table elements and " & CStr(nSh) & " sheet model(s). Inputs reset to defaults.", "#8B949E"
     End If
     Exit Sub
 DErr:
@@ -3327,6 +3329,15 @@ DErr:
 DFail:
     UpdateUndoBtn
     SetStatus "Delete failed: " & emsg, "#F85149"
+End Sub
+
+' Python _reset_after_delete: back to the start-up state - default inputs, no picked AOI / contour TIN.
+Private Sub ResetAfterDelete()
+    Set mTin = Nothing
+    mAoiArea = 0
+    SetTinInfo "No contours loaded.", "#8B949E"
+    lblTinInfo.ControlTipText = ""
+    ApplyValues mDefs
 End Sub
 
 ' Python _hist_summary: one line per kind, e.g. "2 basins (222 elements)".

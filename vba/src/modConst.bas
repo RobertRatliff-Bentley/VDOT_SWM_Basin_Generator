@@ -7,7 +7,7 @@ Option Explicit
 
 Public Const APP_TITLE As String = "VDOT Permanent SWM Basin Generator"
 Public Const APP_AUTHOR As String = "Robert Ratliff"
-Public Const BUILD_DATE As String = "2026-12-14"
+Public Const BUILD_DATE As String = "2026-12-28"
 Public Const REF_MANUAL As String = "VDOT Drainage Manual Ch. 11 (Jul 2026)"
 Public Const G_ACC As Double = 32.2
 Public Const EPS As Double = 0.000000001

@@ -124,7 +124,7 @@ from PyQt5.QtWidgets import (
 
 APP_TITLE = "VDOT Permanent SWM Basin Generator"
 APP_AUTHOR = "Robert Ratliff"
-BUILD_DATE = "2026-12-14"
+BUILD_DATE = "2026-12-28"
 
 # Title logo: official VDOT logo (same image as the other VDOT MicroStation tools), PNG 341x91,
 # wrapped in an SVG on a white rounded card so it reads in both light and dark mode.

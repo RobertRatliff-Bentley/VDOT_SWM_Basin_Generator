@@ -346,7 +346,7 @@ Private Function TblFooter(Lt As clsTableLayout, ByVal y As Double, ByVal Wd As 
     foot(0) = "Concept-level design aid. Final design requires reservoir routing, seepage / slope-stability analysis, " & _
               "structural design and approval by VDOT / DEQ."
     foot(1) = "DM = " & REF_MANUAL & ".  Elevations in ft; volumes in cf unless noted."
-    foot(2) = "Prepared by " & CurrentLogin() & "  " & U_MIDDOT() & "  Placed " & placedS & "  " & U_MIDDOT() & "  Created by " & APP_AUTHOR & "  " & U_MIDDOT() & "  Build " & BUILD_DATE
+    foot(2) = "Prepared by " & CurrentLogin() & "  " & U_MIDDOT() & "  Placed " & placedS & "  " & U_MIDDOT() & "  Software created by " & APP_AUTHOR & "  " & U_MIDDOT() & "  Build " & BUILD_DATE
     For i = 0 To 2
         Set wl = tbl_wrap(foot(i), Wd - 2 * TB_M, 0.75)
         For k = 1 To wl.Count

@@ -61,6 +61,7 @@ Two equivalent editions are included. They share the same UI, the same calculati
 | HYD_SWM_WATER_WQ / _DESIGN / _Q100 | 1 | Transparent water surfaces, turned off by default; item types carry the elevation and its calculation |
 | HYD_SWM_ORIGIN | 2 | 3D origin symbol at the basin insertion point (X/Y/Z axis arrows, node, ring); turn the level off to hide it |
 | HYD_SWM_GRADING_LIMITS | 1 | Grading limits (toe of slope / daylight line) on the plan sheet, red dashed |
+| HYD_SWM_SHEET_WSEL | 1 | Plan sheet water surface elevation lines, labels and symbols, blue |
 
 ## Running
 

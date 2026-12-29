@@ -226,7 +226,7 @@ text, leaders, scales (plan S, section H / V) and primitive order, so the PDFs m
   text line; just = Python two-letter code, e.g. `"LB"`, `"CC"`, `"RT"`),
   `Array("el", cx, cy, rx, ry, w, layer, fill)`.
   Layers are the level names (`LV_SHEET`, `LV_SHEET_GRID`, the `HYD_SWM_*` levels; `"WATER"` →
-  `HYD_SWM_TEXT` in the DGN).
+  `HYD_SWM_SHEET_WSEL` (blue) in the DGN).
 - `clsSheetBuilder`: `pl`, `Seg` (Python `line`), `rect`, `tx`, `TextBox` / `BoxOf`, `el`, `arrow`,
   `leader`, `PlaceLeader` (occupancy grid + box list, same candidate order as Python), `hatch`, `dots`.
 - `modSheet`: `SheetInfo(p)` (= `sheet_info_defaults`, trimmed `sh_*` strings),

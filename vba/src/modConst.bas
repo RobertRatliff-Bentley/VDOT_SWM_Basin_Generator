@@ -46,6 +46,7 @@ Public Const LV_SHEET As String = "HYD_SWM_SHEET"
 Public Const LV_SHEET_GRID As String = "HYD_SWM_SHEET_GRID"
 Public Const LV_ORIGIN As String = "HYD_SWM_ORIGIN"
 Public Const LV_LIMIT As String = "HYD_SWM_GRADING_LIMITS"
+Public Const LV_SHEET_WSEL As String = "HYD_SWM_SHEET_WSEL"
 
 ' Array(Array(r, g, b), weight, purpose) for a HYD_SWM level, or Empty
 Public Function SWM_LEVEL_SPEC(ByVal nm As String) As Variant
@@ -65,6 +66,7 @@ Public Function SWM_LEVEL_SPEC(ByVal nm As String) As Variant
         Case LV_LIMIT: SWM_LEVEL_SPEC = Array(Array(255, 0, 0), 1, "Grading limits (toe of slope / daylight line), red")
         Case LV_SHEET: SWM_LEVEL_SPEC = Array(0, 1, "Plan sheet border, frames, titles, data table, notes, scale bars")
         Case LV_SHEET_GRID: SWM_LEVEL_SPEC = Array(Array(170, 170, 170), 0, "Plan sheet section grid and grid labels")
+        Case LV_SHEET_WSEL: SWM_LEVEL_SPEC = Array(Array(0, 0, 255), 1, "Plan sheet water surface elevation lines, labels and symbols, blue")
         Case Else: SWM_LEVEL_SPEC = Empty
     End Select
 End Function

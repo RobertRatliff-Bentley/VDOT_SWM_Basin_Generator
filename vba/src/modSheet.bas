@@ -1588,7 +1588,7 @@ Private Function SvgCol(ByVal layer As String) As String
     Select Case layer
         Case LV_EXIST: SvgCol = "#7a7a7a"
         Case LV_SHEET_GRID: SvgCol = "#c4c4c4"
-        Case SHEET_WATER: SvgCol = "#1f5fbf"
+        Case SHEET_WATER: SvgCol = "#0000ff"
         Case LV_LIMIT: SvgCol = "#ff0000"
         Case Else: SvgCol = "#000000"
     End Select

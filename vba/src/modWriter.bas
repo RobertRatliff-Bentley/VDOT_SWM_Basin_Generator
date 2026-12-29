@@ -1093,7 +1093,7 @@ End Function
 
 Private Function wrSheetLevel(ByVal layer As String) As Level
     If layer = SHEET_WATER Or Len(layer) = 0 Then
-        If Len(layer) = 0 Then layer = LV_SHEET Else layer = LV_TEXT
+        If Len(layer) = 0 Then layer = LV_SHEET Else layer = LV_SHEET_WSEL
     End If
     Set wrSheetLevel = wrLevel(layer)
 End Function

@@ -883,10 +883,12 @@ LV_DES, LV_Q100 = "HYD_SWM_WATER_DESIGN", "HYD_SWM_WATER_Q100"
 LV_SHEET, LV_SHEET_GRID = "HYD_SWM_SHEET", "HYD_SWM_SHEET_GRID"
 LV_ORIGIN = "HYD_SWM_ORIGIN"
 LV_LIMIT = "HYD_SWM_GRADING_LIMITS"
+LV_SHEET_WSEL = "HYD_SWM_SHEET_WSEL"
 # rgb tuple, or an int = color-table index (0 = white on black / black on white backgrounds)
 SWM_LEVELS = {
     LV_SHEET: (0, 1, "Plan sheet border, frames, titles, data table, notes, scale bars"),
     LV_SHEET_GRID: ((170, 170, 170), 0, "Plan sheet section grid and grid labels"),
+    LV_SHEET_WSEL: ((0, 0, 255), 1, "Plan sheet water surface elevation lines, labels and symbols, blue"),
     LV_PROP: ((150, 92, 40), 1, "Proposed SWM basin contours & tie-in slope grading"),
     LV_EXIST: ((128, 128, 128), 1, "Existing terrain DTM contours within basin footprint"),
     LV_RISER: ((190, 190, 186), 4, "Principal spillway risers, weir notches, intake boxes"),
@@ -6379,8 +6381,8 @@ BORDER_FT_PER_IN = 100.0
 PLAN_SCALES = [10, 20, 25, 30, 40, 50, 60, 100, 150, 200, 300, 400, 500]
 SECT_SCALES = [5, 10, 20, 25, 30, 40, 50, 60, 100, 150, 200, 300, 400, 500]
 VERT_SCALES = [1, 2, 5, 10, 20, 50]
-SHEET_WATER = "WATER"                           # pseudo layer: blue in the PDF, HYD_SWM_TEXT in the DGN
-SHEET_SVG_COL = {LV_EXIST: "#7a7a7a", LV_SHEET_GRID: "#c4c4c4", SHEET_WATER: "#1f5fbf", LV_LIMIT: "#ff0000"}
+SHEET_WATER = "WATER"                           # pseudo layer: blue in the PDF, HYD_SWM_SHEET_WSEL (blue) in the DGN
+SHEET_SVG_COL = {LV_EXIST: "#7a7a7a", LV_SHEET_GRID: "#c4c4c4", SHEET_WATER: "#0000ff", LV_LIMIT: "#ff0000"}
 SHEET_DASH = {1: "0.02 0.04", 2: "0.12 0.06", 3: "0.25 0.08", 4: "0.15 0.05 0.02 0.05"}
 SHEET_NOTES = [
     "THE CONTRACTOR SHALL PROVIDE 'AS-BUILT' DRAWINGS OF ALL STORMWATER MANAGEMENT FACILITIES. THE 'AS-BUILT' DRAWINGS SHALL SHOW "
@@ -7509,7 +7511,7 @@ class SheetDgnWriter(MstnWriter):
 
     def _finish(self, eeh, layer, weight=0, style=0):
         setter = ElementPropertiesSetter()
-        setter.SetLevel(self.level_id(LV_TEXT if layer == SHEET_WATER else layer))
+        setter.SetLevel(self.level_id(LV_SHEET_WSEL if layer == SHEET_WATER else layer))
         setter.SetColor(COLOR_BYLEVEL)
         setter.SetWeight(int(weight))
         try:

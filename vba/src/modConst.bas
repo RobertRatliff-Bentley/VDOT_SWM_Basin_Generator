@@ -157,7 +157,7 @@ Public Function DefaultParams() As Object
     dct.Add "gy", 0#
     dct.Add "ground_src", "Contours in file (TIN)"
     dct.Add "cont_filter", "CONT"
-    dct.Add "aoi_buffer", 50#
+    dct.Add "aoi_buffer", 150#
     dct.Add "cont_spacing", 5#
     dct.Add "aoi_place", True
     dct.Add "terrain_z", "As displayed (match contours in view)"

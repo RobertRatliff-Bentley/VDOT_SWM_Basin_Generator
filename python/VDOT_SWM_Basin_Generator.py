@@ -826,7 +826,7 @@ DEFAULTS = {
     # Site
     "x0": 0.0, "y0": 0.0, "rotation": 0.0, "units": "US Survey Foot",
     "z_eg": 100.0, "gx": 3.0, "gy": 0.0,
-    "ground_src": "Contours in file (TIN)", "cont_filter": "CONT", "aoi_buffer": 50.0, "cont_spacing": 5.0,
+    "ground_src": "Contours in file (TIN)", "cont_filter": "CONT", "aoi_buffer": 150.0, "cont_spacing": 5.0,
     "aoi_place": True,
     "terrain_z": "As displayed (match contours in view)",
     # Basin

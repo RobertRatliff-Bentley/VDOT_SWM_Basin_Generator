@@ -50,6 +50,8 @@ style / weight, levels taken from the attached dgnlib or created if missing):
     HYD_SWM_SPILLWAY         emergency spillway lining, riprap aprons
     HYD_SWM_TEXT             contour elevation labels + calculation table
     HYD_SWM_WATER_*          POOL / WQ / DESIGN / Q100 water surfaces (WQ, DESIGN, Q100 off)
+    HYD_SWM_ORIGIN           origin symbol at the basin insertion point (X0, Y0): local
+                             X / Y / Z axis arrows (+X toward the outlet), node and ring
 
 Item types (library "VDOT SWM Basin"): contour lines carry only their elevation; the
 WQ / design / 100-yr water surfaces and the cutoff trench carry their own values.
@@ -124,7 +126,7 @@ from PyQt5.QtWidgets import (
 
 APP_TITLE = "VDOT Permanent SWM Basin Generator"
 APP_AUTHOR = "Robert Ratliff"
-BUILD_DATE = "2026-12-28"
+BUILD_DATE = "2026-12-29"
 
 # Title logo: official VDOT logo (same image as the other VDOT MicroStation tools), PNG 341x91,
 # wrapped in an SVG on a white rounded card so it reads in both light and dark mode.
@@ -574,6 +576,35 @@ def add_cylinder(part, p0, p1, r, nseg=12):
     add_extruded_profile(part, ring, [ring], p0, u, v, w, length)
 
 
+def add_cone(part, p0, p1, r, nseg=16):
+    """Solid cone: base radius r at p0, apex at p1."""
+    u, v, w = pipe_frame(p0, p1)
+    ring = [frame_point(p0, u, v, w, r * math.cos(2 * math.pi * k / nseg), r * math.sin(2 * math.pi * k / nseg), 0.0)
+            for k in range(nseg)]
+    part.add(list(reversed(ring)))
+    for k in range(nseg):
+        part.add([ring[k], ring[(k + 1) % nseg], p1])
+
+
+def add_origin_symbol(part, z0, a):
+    """Origin marker at local (0, 0, z0), arm length a: X / Y / Z axis arrows, an octahedral
+    node and a flat ring. Local axes, so it turns with the basin (+X toward the outlet)."""
+    c = (0.0, 0.0, z0)
+    for ax in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)):
+        e = (ax[0] * 0.75 * a, ax[1] * 0.75 * a, z0 + ax[2] * 0.75 * a)
+        tip = (ax[0] * a, ax[1] * a, z0 + ax[2] * a)
+        add_cylinder(part, c, e, 0.035 * a, 12)
+        add_cone(part, e, tip, 0.09 * a, 16)
+    rn = 0.12 * a
+    v6 = [(rn, 0.0, z0), (0.0, rn, z0), (-rn, 0.0, z0), (0.0, -rn, z0), (0.0, 0.0, z0 + rn), (0.0, 0.0, z0 - rn)]
+    for k in range(4):
+        k2 = (k + 1) % 4
+        part.add([v6[k], v6[k2], v6[4]])
+        part.add([v6[k2], v6[k], v6[5]])
+    add_annular_tube(part, (0.0, 0.0, z0 - 0.01 * a), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0),
+                     0.02 * a, 0.5 * a, lambda th: 0.56 * a, 32)
+
+
 # ==========================================================================
 #  Existing-ground TIN built from contours (design-file feet, world XY)
 # ==========================================================================
@@ -850,6 +881,7 @@ LV_EMB, LV_SPILL, LV_TEXT = "HYD_SWM_EMBANKMENT", "HYD_SWM_SPILLWAY", "HYD_SWM_T
 LV_POOL, LV_WQ = "HYD_SWM_WATER_POOL", "HYD_SWM_WATER_WQ"
 LV_DES, LV_Q100 = "HYD_SWM_WATER_DESIGN", "HYD_SWM_WATER_Q100"
 LV_SHEET, LV_SHEET_GRID = "HYD_SWM_SHEET", "HYD_SWM_SHEET_GRID"
+LV_ORIGIN = "HYD_SWM_ORIGIN"
 # rgb tuple, or an int = color-table index (0 = white on black / black on white backgrounds)
 SWM_LEVELS = {
     LV_SHEET: (0, 1, "Plan sheet border, frames, titles, data table, notes, scale bars"),
@@ -865,6 +897,7 @@ SWM_LEVELS = {
     LV_WQ: ((120, 200, 235), 1, "Water-quality volume water surface"),
     LV_DES: ((70, 150, 220), 1, "Design-storm water surface"),
     LV_Q100: ((35, 95, 200), 1, "100-yr water surface"),
+    LV_ORIGIN: ((230, 0, 230), 2, "Basin origin symbol (insertion point, local X/Y/Z axes)"),
 }
 # Component key (MeshPart.level) -> HYD_SWM level actually used in the design file
 COMP_LEVEL = {
@@ -878,6 +911,7 @@ COMP_LEVEL = {
     "SWM-Contour-Text": LV_TEXT, "SWM-Calc-Table": LV_TEXT,
     "SWM-Water-PermanentPool": LV_POOL, "SWM-Water-WQ": LV_WQ,
     "SWM-Water-Design": LV_DES, "SWM-Water-Q100": LV_Q100,
+    "SWM-Origin": LV_ORIGIN,
 }
 COLOR_BYLEVEL, WEIGHT_BYLEVEL, STYLE_BYLEVEL = 0xFFFFFFFF, 0xFFFFFFFF, 0x7FFFFFFF
 
@@ -888,6 +922,8 @@ def phys_level(key):
 
 # Levels whose display is turned off after the basin is placed (elements are still created)
 LEVELS_OFF = [LV_Q100, LV_DES, LV_WQ]
+# Levels with a live on/off switch on the Output tab
+LEVEL_SWITCHES = LEVELS_OFF + [LV_ORIGIN]
 
 ITEM_LIB = "VDOT SWM Basin"
 ITEM_TYPE = "SWM Basin Element"
@@ -2002,7 +2038,20 @@ class BasinDesign(object):
                     wp.elev = z
                     wp.add(poly)
 
+        # ---------------- origin symbol (basin insertion point X0 / Y0, own level)
+        org = new("Origin", "SWM-Origin", (230, 0, 230), 0.0)
+        add_origin_symbol(org, self.origin_z(), self.origin_size())
+
         return [pt for pt in parts if pt.faces]
+
+    def origin_size(self):
+        """Origin symbol arm length: 8% of the larger basin dimension, 5 to 30 ft."""
+        return min(30.0, max(5.0, 0.08 * max(self.p["L"], self.p["W"])))
+
+    def origin_z(self):
+        """Symbol elevation: existing ground at the origin, or the basin floor if higher."""
+        floor_c = self.z_out + self.p["s_bot"] / 100.0 * self.p["L"] / 2.0
+        return max(self.zg(0.0, 0.0), floor_c)
 
     def _sweep_plain(self, part, rings, closed):
         S = []
@@ -5357,10 +5406,10 @@ class MainWindow(QWidget):
 
     # -------------------------------------------------------------- ground from contours
     def _level_group(self):
-        """Live on/off switches for the levels that are turned off after placing."""
+        """Live on/off switches for the water-surface levels and the origin symbol level."""
         self.lvl_checks = {}
         rows = []
-        for nm in LEVELS_OFF:
+        for nm in LEVEL_SWITCHES:
             cb = QCheckBox("%s  \u2014  %s" % (nm, SWM_LEVELS.get(nm, ((), 0, ""))[2]))
             cb.setChecked(True)
             cb.setEnabled(HAVE_MSTN)
@@ -5369,8 +5418,8 @@ class MainWindow(QWidget):
             rows.append(cb)
         b_on = QPushButton("All levels on")
         b_off = QPushButton("All levels off")
-        b_on.clicked.connect(lambda: self._toggle_levels(LEVELS_OFF, True, sync=True))
-        b_off.clicked.connect(lambda: self._toggle_levels(LEVELS_OFF, False, sync=True))
+        b_on.clicked.connect(lambda: self._toggle_levels(LEVEL_SWITCHES, True, sync=True))
+        b_off.clicked.connect(lambda: self._toggle_levels(LEVEL_SWITCHES, False, sync=True))
         for b in (b_on, b_off):
             b.setEnabled(HAVE_MSTN)
         bw = QWidget()

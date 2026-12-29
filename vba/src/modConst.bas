@@ -7,7 +7,7 @@ Option Explicit
 
 Public Const APP_TITLE As String = "VDOT Permanent SWM Basin Generator"
 Public Const APP_AUTHOR As String = "Robert Ratliff"
-Public Const BUILD_DATE As String = "2026-12-28"
+Public Const BUILD_DATE As String = "2026-12-29"
 Public Const REF_MANUAL As String = "VDOT Drainage Manual Ch. 11 (Jul 2026)"
 Public Const G_ACC As Double = 32.2
 Public Const EPS As Double = 0.000000001
@@ -44,6 +44,7 @@ Public Const LV_DES As String = "HYD_SWM_WATER_DESIGN"
 Public Const LV_Q100 As String = "HYD_SWM_WATER_Q100"
 Public Const LV_SHEET As String = "HYD_SWM_SHEET"
 Public Const LV_SHEET_GRID As String = "HYD_SWM_SHEET_GRID"
+Public Const LV_ORIGIN As String = "HYD_SWM_ORIGIN"
 
 ' Array(Array(r, g, b), weight, purpose) for a HYD_SWM level, or Empty
 Public Function SWM_LEVEL_SPEC(ByVal nm As String) As Variant
@@ -59,6 +60,7 @@ Public Function SWM_LEVEL_SPEC(ByVal nm As String) As Variant
         Case LV_WQ: SWM_LEVEL_SPEC = Array(Array(120, 200, 235), 1, "Water-quality volume water surface")
         Case LV_DES: SWM_LEVEL_SPEC = Array(Array(70, 150, 220), 1, "Design-storm water surface")
         Case LV_Q100: SWM_LEVEL_SPEC = Array(Array(35, 95, 200), 1, "100-yr water surface")
+        Case LV_ORIGIN: SWM_LEVEL_SPEC = Array(Array(230, 0, 230), 2, "Basin origin symbol (insertion point, local X/Y/Z axes)")
         Case LV_SHEET: SWM_LEVEL_SPEC = Array(0, 1, "Plan sheet border, frames, titles, data table, notes, scale bars")
         Case LV_SHEET_GRID: SWM_LEVEL_SPEC = Array(Array(170, 170, 170), 0, "Plan sheet section grid and grid labels")
         Case Else: SWM_LEVEL_SPEC = Empty
@@ -79,6 +81,7 @@ Public Function PhysLevel(ByVal key As String) As String
         Case "SWM-Water-WQ": PhysLevel = LV_WQ
         Case "SWM-Water-Design": PhysLevel = LV_DES
         Case "SWM-Water-Q100": PhysLevel = LV_Q100
+        Case "SWM-Origin": PhysLevel = LV_ORIGIN
         Case Else: PhysLevel = key
     End Select
 End Function
@@ -280,6 +283,11 @@ End Function
 ' Levels whose display is turned off after the basin is placed (elements are still created)
 Public Function LEVELS_OFF() As Variant
     LEVELS_OFF = Array(LV_Q100, LV_DES, LV_WQ)
+End Function
+
+' Levels with a live on/off switch on the Output tab
+Public Function LEVEL_SWITCHES() As Variant
+    LEVEL_SWITCHES = Array(LV_Q100, LV_DES, LV_WQ, LV_ORIGIN)
 End Function
 
 Public Function BASIN_TYPES() As Variant

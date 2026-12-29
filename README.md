@@ -59,6 +59,7 @@ Two equivalent editions are included. They share the same UI, the same calculati
 | HYD_SWM_TEXT | 2 | WQV / 10-yr / 100-yr labels and dimensions |
 | HYD_SWM_WATER_POOL | 1 | Permanent pool water surface (wet ponds) |
 | HYD_SWM_WATER_WQ / _DESIGN / _Q100 | 1 | Transparent water surfaces, turned off by default; item types carry the elevation and its calculation |
+| HYD_SWM_ORIGIN | 2 | 3D origin symbol at the basin insertion point (X/Y/Z axis arrows, node, ring); turn the level off to hide it |
 
 ## Running
 

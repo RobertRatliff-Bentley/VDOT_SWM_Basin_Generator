@@ -1113,12 +1113,12 @@ Private Sub BuildOptionsTab()
     EndPage
 End Sub
 
-' Python _level_group: live on/off switches for the levels that are turned off after placing.
+' Python _level_group: live on/off switches for the water-surface levels and the origin symbol level.
 Private Sub BuildLevelGroup()
     Dim names As Variant, i As Long, nm As String, desc As String, ck As Object, cap As String, h As Double
     Dim refs As Object, spec As Variant
     BeginGroup "Level display (in MicroStation)"
-    names = LEVELS_OFF()
+    names = LEVEL_SWITCHES()
     On Error Resume Next
     Set refs = LEVEL_REFS()
     On Error GoTo 0
@@ -2095,8 +2095,8 @@ Private Sub ButtonClick(ByVal nm As String)
         Case "fixsug": FixSuggest
         Case "fixall": FixAllFails
         Case "fixapply": FixApply
-        Case "lvlon": ToggleLevels LEVELS_OFF(), True, True
-        Case "lvloff": ToggleLevels LEVELS_OFF(), False, True
+        Case "lvlon": ToggleLevels LEVEL_SWITCHES(), True, True
+        Case "lvloff": ToggleLevels LEVEL_SWITCHES(), False, True
         Case "dimapply": DimApply
         Case "rep": ExportReport
         Case "sheet": ExportPlanSheet

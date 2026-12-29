@@ -684,6 +684,50 @@ Public Sub add_cylinder(part As clsMeshPart, p0 As Variant, p1 As Variant, ByVal
     add_extruded_profile part, ring, caps, p0, fr(0), fr(1), fr(2), length
 End Sub
 
+' Solid cone: base radius r at p0, apex at p1.
+Public Sub add_cone(part As clsMeshPart, p0 As Variant, p1 As Variant, ByVal r As Double, _
+                    Optional ByVal nseg As Long = 16)
+    Dim fr As Variant, ring() As Variant, k As Long
+    fr = pipe_frame(p0, p1)
+    ReDim ring(0 To nseg - 1)
+    For k = 0 To nseg - 1
+        ring(k) = frame_point(p0, fr(0), fr(1), fr(2), r * Cos(2# * PI_D * k / nseg), r * Sin(2# * PI_D * k / nseg), 0#)
+    Next k
+    part.AddFace ArrRev(ring)
+    For k = 0 To nseg - 1
+        part.AddFace Array(ring(k), ring((k + 1) Mod nseg), p1)
+    Next k
+End Sub
+
+' Origin marker at local (0, 0, z0), arm length a: X / Y / Z axis arrows, an octahedral
+' node and a flat ring. Local axes, so it turns with the basin (+X toward the outlet).
+Public Sub add_origin_symbol(part As clsMeshPart, ByVal z0 As Double, ByVal a As Double)
+    Dim c As Variant, ax As Variant, e As Variant, tp As Variant, i As Long, k As Long, k2 As Long
+    Dim rn As Double, v6(0 To 5) As Variant
+    c = P3(0#, 0#, z0)
+    For i = 0 To 2
+        Select Case i
+            Case 0: ax = P3(1#, 0#, 0#)
+            Case 1: ax = P3(0#, 1#, 0#)
+            Case 2: ax = P3(0#, 0#, 1#)
+        End Select
+        e = P3(ax(0) * 0.75 * a, ax(1) * 0.75 * a, z0 + ax(2) * 0.75 * a)
+        tp = P3(ax(0) * a, ax(1) * a, z0 + ax(2) * a)
+        add_cylinder part, c, e, 0.035 * a, 12
+        add_cone part, e, tp, 0.09 * a, 16
+    Next i
+    rn = 0.12 * a
+    v6(0) = P3(rn, 0#, z0): v6(1) = P3(0#, rn, z0): v6(2) = P3(-rn, 0#, z0): v6(3) = P3(0#, -rn, z0)
+    v6(4) = P3(0#, 0#, z0 + rn): v6(5) = P3(0#, 0#, z0 - rn)
+    For k = 0 To 3
+        k2 = (k + 1) Mod 4
+        part.AddFace Array(v6(k), v6(k2), v6(4))
+        part.AddFace Array(v6(k2), v6(k), v6(5))
+    Next k
+    add_annular_tube part, P3(0#, 0#, z0 - 0.01 * a), P3(1#, 0#, 0#), P3(0#, 1#, 0#), P3(0#, 0#, 1#), _
+                     0.02 * a, 0.5 * a, 0, 0.56 * a, 32
+End Sub
+
 ' --------------------------------------------------------------------------
 '  Poly utilities
 ' --------------------------------------------------------------------------

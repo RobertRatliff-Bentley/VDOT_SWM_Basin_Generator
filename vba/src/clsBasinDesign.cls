@@ -1415,12 +1415,23 @@ Public Function build_parts() As Collection
     If Not IsEmpty(es_geom) Then BuildSpillway
     If PB("forebay") Then BuildForebay
     If PB("water") Then BuildWater
+    add_origin_symbol NewPart("Origin", "SWM-Origin", RGB3(230, 0, 230), 0#), origin_z(), origin_size()
     Set outC = New Collection
     For i = 1 To mParts.Count
         If mParts.Item(i).Faces.Count > 0 Then outC.Add mParts.Item(i)
     Next i
     Set mParts = Nothing
     Set build_parts = outC
+End Function
+
+' Origin symbol arm length: 8% of the larger basin dimension, 5 to 30 ft.
+Public Function origin_size() As Double
+    origin_size = MinD(30#, MaxD(5#, 0.08 * MaxD(PD("L"), PD("W"))))
+End Function
+
+' Symbol elevation: existing ground at the origin, or the basin floor if higher.
+Public Function origin_z() As Double
+    origin_z = MaxD(zg(0#, 0#), z_out + PD("s_bot") / 100# * PD("L") / 2#)
 End Function
 
 Private Sub BuildEmbankment()

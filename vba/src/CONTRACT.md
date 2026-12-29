@@ -95,7 +95,7 @@ Helpers in `modGeom` for building arrays: `PtList` = Collection of points → `C
   String for strings).
 - `Function BASIN_TYPES()`, `PIPE_MATERIALS()`, `SEEPAGE_TYPES()`, `ES_LININGS()`,
   `UNIT_CHOICES()`, `GROUND_SOURCES()`, `TERRAIN_Z_MODES()`, `CT_LABEL_MODES()`, `ES_SIDES()`
-  (`"+Y side"`, `"-Y side"` — check the Python UI for the exact list), `LEVELS_OFF()`, `ELEV_KEYS()`
+  (`"+Y side"`, `"-Y side"` — check the Python UI for the exact list), `LEVELS_OFF()`, `LEVEL_SWITCHES()` (LEVELS_OFF + HYD_SWM_ORIGIN), `ELEV_KEYS()`
   → 0-based Variant arrays of String.
 - `ITEM_LIB`, `ITEM_TYPE`, `CONTOUR_ITEM_TYPE` constants; `Function ITEM_PROPS()` → array of
   `Array(name, "s"|"d")`; `Function WATER_ITEM_TYPES() As Object` → Dictionary level →

@@ -2692,8 +2692,8 @@ def report_html(d, img_plan, img_sect, img_tbl, gen_time):
 
     # page 1: plan with dimensions + dimensions / summary
     h.append("<div class='fig'><div class='pw'><img src='%s' style='max-height:5.2in'>%s</div><div class='cap'>Figure 1 &ndash; Plan view with overall, top-of-embankment and bottom dimensions "
-             "(local basin axes, flow left to right; north arrow points to true north, flow axis rotation %s&deg;)</div></div>"
-             % (img_plan, report_north_svg(p["rotation"]), _fmt_rot(p["rotation"])))
+             "(north up; dimensions along the basin axes, flow axis rotated %s&deg; counter-clockwise from east)</div></div>"
+             % (img_plan, report_north_svg(0.0), _fmt_rot(p["rotation"])))
     h.append("<div class='pb'></div><div class='fig'><img src='%s'><div class='cap'>Figure 2 &ndash; Section along the basin axis through the "
              "riser and barrel (vertical exaggeration)</div></div>" % img_sect)
     h.append("<div class='cols'><div><h2>Dimensions</h2><table><tr><th>Dimension</th><th>Length (ft)</th><th>Width (ft)</th></tr>")
@@ -4347,6 +4347,19 @@ def save_theme():
         pass
 
 
+PLAN_DIM_PADS = (34 + 3 * DIM_TIER, 44 + 3 * DIM_TIER, 28, 56)     # left, top, right, bottom margins of the dimensioned plan
+
+
+def upright_rot(rot, page_rot):
+    """Text angle (deg, clockwise) kept readable from the bottom or right once the whole drawing is turned by page_rot."""
+    if not page_rot:
+        return rot
+    e = (rot + page_rot) % 360.0
+    if e > 180.0:
+        e -= 360.0
+    return rot + 180.0 if (e > 89.5 or e < -90.5) else rot
+
+
 class PreviewWidget(QWidget):
     """Plan or section preview drawn with QPainter."""
 
@@ -4361,6 +4374,7 @@ class PreviewWidget(QWidget):
         self.pan = QPointF(0.0, 0.0)
         self._drag = None
         self._zbtns = []
+        self.page_rot = 0.0             # extra painter rotation (deg, clockwise) applied around the drawing - report north-up plan
         if self.zoomable:
             self.setCursor(Qt.OpenHandCursor)
             for txt, tip, fn in (("+", "Zoom in", lambda: self.zoom_by(1.25)),
@@ -4482,8 +4496,9 @@ class PreviewWidget(QWidget):
         qp.setBrush(brush if brush is not None else Qt.NoBrush)
         qp.drawPolygon(QPolygonF([f(q[0], q[1]) for q in pts]))
 
-    def _plan(self, qp, d, dims=False):
-        p = d.p
+    @staticmethod
+    def plan_extent(d):
+        """Local-axis points the plan view is fitted to, plus the AOI in local axes (or None)."""
         allp = d.toe + d.crest_out
         xs_fit = [q[0] for q in allp] + [d.x_end + 30]
         ys_fit = [q[1] for q in allp]
@@ -4492,8 +4507,13 @@ class PreviewWidget(QWidget):
             aoi_l = [d.to_local(q[0], q[1]) for q in d.tin.aoi]
             xs_fit += [q[0] for q in aoi_l]
             ys_fit += [q[1] for q in aoi_l]
+        return xs_fit, ys_fit, aoi_l
+
+    def _plan(self, qp, d, dims=False):
+        p = d.p
+        xs_fit, ys_fit, aoi_l = self.plan_extent(d)
         dims = bool(dims)
-        f = self._fit(xs_fit, ys_fit, (34 + 3 * DIM_TIER, 44 + 3 * DIM_TIER, 28, 56) if dims else 28)
+        f = self._fit(xs_fit, ys_fit, PLAN_DIM_PADS if dims else 28)
         if d.tin is not None:
             xa, xb, ya, yb = min(xs_fit) - 20, max(xs_fit) + 20, min(ys_fit) - 20, max(ys_fit) + 20
             zs = sorted(set(round(c[0][2], 2) for c in d.tin.contours if c))
@@ -4539,7 +4559,7 @@ class PreviewWidget(QWidget):
                 c = f(x, y)
                 qp.save()
                 qp.translate(c)
-                qp.rotate(-ang)
+                qp.rotate(upright_rot(-ang, self.page_rot))
                 if is_dark():
                     qp.setPen(QColor(255, 220, 170) if major else QColor(235, 205, 170))
                 else:
@@ -4604,7 +4624,7 @@ class PreviewWidget(QWidget):
         w, h = fm.horizontalAdvance(txt) + 8, fm.height() + 2
         qp.save()
         qp.translate(c)
-        qp.rotate(rot)
+        qp.rotate(upright_rot(rot, self.page_rot))
         bg = QColor(tc("#0D1117"))
         bg.setAlpha(225)
         qp.setPen(Qt.NoPen)
@@ -6476,6 +6496,29 @@ class MainWindow(QWidget):
 # ==========================================================================
 REPORT_SS = 3.0                                             # supersampling for crisp print images
 REPORT_VIEWS = (("dims", 1000, 700), ("section", 1000, 560))
+REPORT_PLAN_GROW = 1.4                                      # max image growth for a north-up (rotated) plan
+
+
+def report_plan_frame(d, wmax, hmax):
+    """North-up report plan. The plan is drawn in local axes (local +X = rotation deg CCW from east), so the
+    painter turns it rotation deg counter-clockwise. Returns (rot, widget w, h, image w, h): the widget is sized
+    to the dimensioned drawing so the turned drawing fills a frame REPORT_PLAN_GROW x (wmax x hmax), never at a
+    larger scale than the unrotated plan (labels keep their pixel size, so this keeps them as far apart)."""
+    rot = float(d.p.get("rotation", 0.0) or 0.0) % 360.0
+    if abs(rot) < 1e-9 or abs(rot - 360.0) < 1e-9:
+        return 0.0, wmax, hmax, wmax, hmax
+    xs, ys, _ = PreviewWidget.plan_extent(d)
+    DX, DY = max(max(xs) - min(xs), 1e-6), max(max(ys) - min(ys), 1e-6)
+    pl, pt, pr, pb = PLAN_DIM_PADS
+    a = math.radians(rot)
+    c, s = abs(math.cos(a)), abs(math.sin(a))
+    W, H = wmax * REPORT_PLAN_GROW, hmax * REPORT_PLAN_GROW
+    k = min((W - (pl + pr) * c - (pt + pb) * s) / (DX * c + DY * s),
+            (H - (pl + pr) * s - (pt + pb) * c) / (DX * s + DY * c),
+            (wmax - pl - pr) / DX, (hmax - pt - pb) / DY)
+    k = max(k, 0.05)
+    w, h = DX * k + pl + pr, DY * k + pt + pb
+    return rot, int(math.ceil(w)), int(math.ceil(h)), int(math.ceil(w * c + h * s)), int(math.ceil(w * s + h * c))
 
 
 def render_report_images(d, folder):
@@ -6495,16 +6538,24 @@ def render_report_images(d, folder):
         else:
             jobs.append((tp, 1000, 700, "swm_table.png"))
         for wdg, w, h, nm in jobs:
+            rot, iw, ih = 0.0, w, h
             if isinstance(wdg, PreviewWidget):
                 wdg.export = True
                 wdg.set_design(d)
+                if wdg.mode == "dims":
+                    rot, w, h, iw, ih = report_plan_frame(d, w, h)
+                    wdg.page_rot = -rot
             wdg.resize(w, h)
-            img = QImage(int(w * REPORT_SS), int(h * REPORT_SS), QImage.Format_RGB32)
+            img = QImage(int(iw * REPORT_SS), int(ih * REPORT_SS), QImage.Format_RGB32)
             img.setDotsPerMeterX(int(round(96 / 0.0254)))     # point fonts at screen size; qp.scale supersamples
             img.setDotsPerMeterY(int(round(96 / 0.0254)))
             img.fill(QColor(255, 255, 255))
             qp = QPainter(img)
             qp.scale(REPORT_SS, REPORT_SS)
+            if rot:
+                qp.translate(iw / 2.0, ih / 2.0)
+                qp.rotate(-rot)
+                qp.translate(-w / 2.0, -h / 2.0)
             wdg.paint_to(qp)
             qp.end()
             img.save(os.path.join(folder, nm), "PNG")

@@ -163,6 +163,8 @@ Private mFontArial As Boolean
 Private mToggle As Object
 Private mSS As Double            ' report supersampling (world scale); 1 for on-screen previews
 Private mExport As Boolean        ' report export: no interactive hints
+Private mPageRot As Double        ' report plan: whole-page turn (deg, clockwise) so north is up; 0 otherwise
+Private Const PV_PLAN_GROW As Double = 1.4   ' max image growth for a north-up (rotated) report plan
 Private mTin As clsGroundTIN
 
 '==========================================================================
@@ -343,19 +345,30 @@ End Function
 '==========================================================================
 Public Function RenderReportImage(ByVal mode As String, d As clsBasinDesign, ByVal wPx As Long, ByVal hPx As Long, _
                                   ByVal ss As Double, ByVal fp As String) As Boolean
-    Dim md As String, oldDark As Boolean
+    Dim md As String, oldDark As Boolean, rot As Double, w As Double, h As Double, iw As Double, ih As Double
     RenderReportImage = False
     md = LCase$(Trim$(mode))
     oldDark = gDark
     gDark = False
-    If Not pvBegin(CLng(wPx * ss), CLng(hPx * ss)) Then
+    rot = 0#: w = wPx: h = hPx: iw = wPx: ih = hPx
+    Set mTin = d.Tin
+    If md = "dims" Then pvReportPlanFrame d, CDbl(wPx), CDbl(hPx), rot, w, h, iw, ih
+    If Not pvBegin(CLng(iw * ss), CLng(ih * ss)) Then
         gDark = oldDark
+        Set mTin = Nothing
         Exit Function
     End If
-    mW = wPx: mH = hPx
+    mW = w: mH = h
     mSS = ss
     mExport = True
     pvResetXf
+    If rot <> 0# Then
+        ' north up: turn the whole plan rotation deg counter-clockwise about the image centre
+        GdipTranslateWorldTransform mG, CSng(iw / 2#), CSng(ih / 2#), 0
+        GdipRotateWorldTransform mG, CSng(-rot), 0
+        GdipTranslateWorldTransform mG, CSng(-w / 2#), CSng(-h / 2#), 0
+        mPageRot = -rot
+    End If
     pvSetFont PV_PT10, False, False
     GdipGraphicsClear mG, pvArgb(255, 255, 255, 255)
     Set mTin = d.Tin
@@ -372,9 +385,54 @@ Public Function RenderReportImage(ByVal mode As String, d As clsBasinDesign, ByV
     On Error GoTo 0
     RenderReportImage = pvSave(fp, True)
     pvFinish
-    mSS = 1#: mExport = False
+    mSS = 1#: mExport = False: mPageRot = 0#
     Set mTin = Nothing
     gDark = oldDark
+End Function
+
+Private Sub pvReportPlanFrame(d As clsBasinDesign, ByVal wmax As Double, ByVal hmax As Double, _
+                              rot As Double, w As Double, h As Double, iw As Double, ih As Double)
+    ' report_plan_frame: north-up plan. Local +X is rotation deg CCW from east, so the page turns rotation deg
+    ' CCW. The widget (w x h) is sized so the turned drawing (iw x ih) fills PV_PLAN_GROW x (wmax x hmax), never
+    ' at a larger scale than the unrotated plan.
+    Dim xmin As Double, xmax As Double, ymin As Double, ymax As Double, aoiL As Variant, hasAoi As Boolean
+    Dim DX As Double, DY As Double, pl As Double, pt As Double, pr As Double, pb As Double
+    Dim c As Double, s As Double, a As Double, k As Double, k2 As Double, WW As Double, HH As Double
+    rot = CDbl(d.P.Item("rotation"))
+    rot = rot - 360# * Int(rot / 360#)
+    w = wmax: h = hmax: iw = wmax: ih = hmax
+    If Abs(rot) < 0.000000001 Or Abs(rot - 360#) < 0.000000001 Then
+        rot = 0#
+        Exit Sub
+    End If
+    pvPlanExtent d, xmin, xmax, ymin, ymax, aoiL, hasAoi
+    DX = pvMax(xmax - xmin, 0.000001): DY = pvMax(ymax - ymin, 0.000001)
+    pl = 34# + 3# * PV_DIMTIER: pt = 44# + 3# * PV_DIMTIER: pr = 28#: pb = 56#
+    a = rot * 3.14159265358979 / 180#
+    c = Abs(Cos(a)): s = Abs(Sin(a))
+    WW = wmax * PV_PLAN_GROW: HH = hmax * PV_PLAN_GROW
+    k = (WW - (pl + pr) * c - (pt + pb) * s) / (DX * c + DY * s)
+    k2 = (HH - (pl + pr) * s - (pt + pb) * c) / (DX * s + DY * c): If k2 < k Then k = k2
+    k2 = (wmax - pl - pr) / DX: If k2 < k Then k = k2
+    k2 = (hmax - pt - pb) / DY: If k2 < k Then k = k2
+    If k < 0.05 Then k = 0.05
+    w = pvCeil(DX * k + pl + pr): h = pvCeil(DY * k + pt + pb)
+    iw = pvCeil(w * c + h * s): ih = pvCeil(w * s + h * c)
+End Sub
+
+Private Function pvCeil(ByVal v As Double) As Double
+    pvCeil = -Int(-v)
+End Function
+
+Private Function pvUpright(ByVal rotDeg As Double) As Double
+    ' upright_rot: text angle (deg, clockwise) kept readable from the bottom or right once the page is turned
+    Dim e As Double
+    pvUpright = rotDeg
+    If mPageRot = 0# Then Exit Function
+    e = rotDeg + mPageRot
+    e = e - 360# * Int(e / 360#)
+    If e > 180# Then e = e - 360#
+    If e > 89.5 Or e < -90.5 Then pvUpright = rotDeg + 180#
 End Function
 
 Private Sub pvResetXf()
@@ -875,7 +933,7 @@ Private Sub pvDimLabel(ByVal cx As Double, ByVal cy As Double, ByVal txt As Stri
     pvMetrics ascP, dsc
     ww = CDbl(Int(pvTextW(txt) + 0.5)) + 8#
     hh = CDbl(Int(ascP + 0.5) + Int(dsc + 0.5)) + 2#
-    st = pvPushRot(cx, cy, rotDeg)
+    st = pvPushRot(cx, cy, pvUpright(rotDeg))
     pvRoundRect -ww / 2#, -hh / 2#, ww, hh, 3#, False, 0, 0#, True, pvTA("#0D1117", 225)
     pvTextIn txt, -ww / 2#, -hh / 2#, ww, hh, 1, pvTA(PV_DIMCOL, 255)
     pvPop st
@@ -931,29 +989,15 @@ End Sub
 '==========================================================================
 '  PLAN / DIMENSIONS (PreviewWidget._plan)
 '==========================================================================
-Private Sub pvPlan(d As clsBasinDesign, ByVal dims As Boolean)
-    Dim pp As Object, rr As Object
-    Dim toe As Variant, crestOut As Variant, rTopIn As Variant, floorR As Variant
-    Dim aoiL As Variant, aoiArr() As Variant, q As Variant, cv As Variant, loc As Variant, wp As Variant
-    Dim xmin As Double, xmax As Double, ymin As Double, ymax As Double
-    Dim xa As Double, xb As Double, ya As Double, yb As Double, zr As Double
-    Dim i As Long, n As Long, hasAoi As Boolean, anyIn As Boolean, major As Boolean
-    Dim spts() As pvPF, argb As Long, wid As Double
-    Dim lx As Double, ly As Double
-
-    Set pp = d.P
-    Set rr = d.R
-    toe = d.toe
-    crestOut = d.crest_out
-    rTopIn = d.R_top_in
-    floorR = d.R0
-
+Private Sub pvPlanExtent(d As clsBasinDesign, xmin As Double, xmax As Double, ymin As Double, ymax As Double, _
+                         aoiL As Variant, hasAoi As Boolean)
+    ' PreviewWidget.plan_extent: toe, outside crest, outfall end and the AOI (local axes)
+    Dim q As Variant, aoiArr() As Variant, i As Long, n As Long
     xmin = 1E+300: xmax = -1E+300: ymin = 1E+300: ymax = -1E+300
-    pvExtend toe, xmin, xmax, ymin, ymax
-    pvExtend crestOut, xmin, xmax, ymin, ymax
+    pvExtend d.toe, xmin, xmax, ymin, ymax
+    pvExtend d.crest_out, xmin, xmax, ymin, ymax
     If CDbl(d.x_end) + 30# < xmin Then xmin = CDbl(d.x_end) + 30#
     If CDbl(d.x_end) + 30# > xmax Then xmax = CDbl(d.x_end) + 30#
-
     hasAoi = False
     If Not mTin Is Nothing Then
         q = mTin.Aoi
@@ -974,6 +1018,26 @@ Private Sub pvPlan(d As clsBasinDesign, ByVal dims As Boolean)
     If ymin > ymax Then
         ymin = 0#: ymax = 1#
     End If
+End Sub
+
+Private Sub pvPlan(d As clsBasinDesign, ByVal dims As Boolean)
+    Dim pp As Object, rr As Object
+    Dim toe As Variant, crestOut As Variant, rTopIn As Variant, floorR As Variant
+    Dim aoiL As Variant, aoiArr() As Variant, q As Variant, cv As Variant, loc As Variant, wp As Variant
+    Dim xmin As Double, xmax As Double, ymin As Double, ymax As Double
+    Dim xa As Double, xb As Double, ya As Double, yb As Double, zr As Double
+    Dim i As Long, n As Long, hasAoi As Boolean, anyIn As Boolean, major As Boolean
+    Dim spts() As pvPF, argb As Long, wid As Double
+    Dim lx As Double, ly As Double
+
+    Set pp = d.P
+    Set rr = d.R
+    toe = d.toe
+    crestOut = d.crest_out
+    rTopIn = d.R_top_in
+    floorR = d.R0
+
+    pvPlanExtent d, xmin, xmax, ymin, ymax, aoiL, hasAoi
 
     If dims Then
         pvFit xmin, xmax, ymin, ymax, 34# + 3# * PV_DIMTIER, 44# + 3# * PV_DIMTIER, 28#, 56#, True
@@ -1107,7 +1171,7 @@ Private Sub pvPlanContours(d As clsBasinDesign, pp As Object)
         Else
             If major Then argb = pvArgb(255, 110, 60, 15) Else argb = pvArgb(255, 140, 90, 40)
         End If
-        st = pvPushRot(pvSX(CDbl(it(0))), pvSY(CDbl(it(1))), -CDbl(it(3)))
+        st = pvPushRot(pvSX(CDbl(it(0))), pvSY(CDbl(it(1))), pvUpright(-CDbl(it(3))))
         pvTextIn CStr(it(4)), -40#, -fs, 80#, 2# * fs, 1, argb
         pvPop st
     Next it

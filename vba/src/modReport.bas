@@ -458,9 +458,9 @@ Public Function ReportHtml(d As clsBasinDesign, ByVal imgPlan As String, ByVal i
     Ap s & "</h2>"
 
     ' page 1: plan with dimensions + dimensions / summary
-    Ap "<div class='fig'><div class='pw'><img src='" & imgPlan & "' style='max-height:5.2in'>" & NorthSvg(pd(d, "rotation")) & _
+    Ap "<div class='fig'><div class='pw'><img src='" & imgPlan & "'     style='max-height:5.2in'>" & NorthSvg(0#) & _
        "</div><div class='cap'>Figure 1 &ndash; Plan view with overall, top-of-embankment and bottom dimensions " & _
-       "(local basin axes, flow left to right; north arrow points to true north, flow axis rotation " & FmtRot(pd(d, "rotation")) & "&deg;)</div></div>"
+           "(north up; dimensions along the basin axes, flow axis rotated " & FmtRot(pd(d, "rotation")) & "&deg; counter-clockwise from east)</div></div>"
     Ap "<div class='pb'></div><div class='fig'><img src='" & imgSect & "'><div class='cap'>Figure 2 &ndash; Section along the basin axis through the " & _
        "riser and barrel (vertical exaggeration)</div></div>"
     Ap "<div class='cols'><div><h2>Dimensions</h2><table><tr><th>Dimension</th><th>Length (ft)</th><th>Width (ft)</th></tr>"

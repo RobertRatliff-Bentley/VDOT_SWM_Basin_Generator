@@ -499,3 +499,15 @@ Public Function TBL_STATUS_RGB(ByVal status As String) As Variant
         Case Else: TBL_STATUS_RGB = Empty
     End Select
 End Function
+
+' Python current_login(): Bentley CONNECT (MicroStation) sign-in e-mail from the CONNECTION Client, else the Windows user.
+Public Function CurrentLogin() As String
+    Dim v As String
+    On Error Resume Next
+    v = Trim$(CStr(CreateObject("WScript.Shell").RegRead("HKCU\Software\Bentley\CONNECTIONclient\IMSUserEmail")))
+    Err.Clear
+    On Error GoTo 0
+    If Len(v) = 0 Then v = Environ$("USERNAME")
+    If Len(v) = 0 Then v = "unknown"
+    CurrentLogin = v
+End Function

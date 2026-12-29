@@ -400,7 +400,7 @@ Public Function ReportHtml(d As clsBasinDesign, ByVal imgPlan As String, ByVal i
     Ap "<!DOCTYPE html><html><head><meta charset='utf-8'><title>" & Esc(APP_TITLE) & "</title><style>" & ReportCss() & "</style></head><body>"
     Ap "<div class='hdr'><img src='data:image/png;base64," & modPreview.pvLogoB64() & "'><div class='t'><h1>VDOT Permanent SWM Basin &mdash; Design Report</h1>" & _
        "<div class='s'>" & Esc(CStr(d.P.Item("basin_type"))) & " &middot; " & Esc(REF_MANUAL) & "</div></div><div class='r'>Generated " & genTime & _
-       "<br>Created by " & Esc(APP_AUTHOR) & " &middot; build " & BUILD_DATE & "</div></div>"
+       "<br>Prepared by " & Esc(CurrentLogin()) & "<br>Created by " & Esc(APP_AUTHOR) & " &middot; build " & BUILD_DATE & "</div></div>"
     tiles = Array(Array("Top of embankment", "El. " & F(d.z_top, 2)), Array("100-yr WSEL", "El. " & F(pd(d, "z_100"), 2)), _
                   Array("Freeboard", F(d.z_top - pd(d, "z_100"), 2) & " ft"), Array("100-yr storage", F(rd(d, "V_100") / 43560#, 2) & " ac-ft"), _
                   Array("WQ drawdown", F(rd(d, "drawdown_hr"), 1) & " hr"), Array("Cut / fill", F(rd(d, "cut_cy"), 0) & " / " & F(rd(d, "fill_cy"), 0) & " CY"))

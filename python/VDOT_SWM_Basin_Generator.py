@@ -94,6 +94,7 @@ by the VDOT / DEQ approving authority.
 """
 
 import math
+import os
 import sys
 import time
 import datetime
@@ -127,6 +128,20 @@ from PyQt5.QtWidgets import (
 APP_TITLE = "VDOT Permanent SWM Basin Generator"
 APP_AUTHOR = "Robert Ratliff"
 BUILD_DATE = "2026-12-29"
+
+
+def current_login():
+    """User who is running the tool: the Bentley CONNECT (MicroStation) sign-in e-mail from the
+    CONNECTION Client, else the Windows user name."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Bentley\CONNECTIONclient") as k:
+            v = str(winreg.QueryValueEx(k, "IMSUserEmail")[0]).strip()
+            if v:
+                return v
+    except Exception:
+        pass
+    return os.environ.get("USERNAME") or os.environ.get("USER") or "unknown"
 
 # Title logo: official VDOT logo (same image as the other VDOT MicroStation tools), PNG 341x91,
 # wrapped in an SVG on a white rounded card so it reads in both light and dark mode.
@@ -2640,8 +2655,8 @@ def report_html(d, img_plan, img_sect, img_tbl, gen_time):
     ccol = {PASS: "#1A7F37", WARN: "#B57600", FAIL: "#CF222E", INFO: "#0969DA"}
     h = ["<!DOCTYPE html><html><head><meta charset='utf-8'><title>%s</title><style>%s</style></head><body>" % (E(APP_TITLE), REPORT_CSS)]
     hdr = ("<div class='hdr'><img src='data:image/png;base64,%s'><div class='t'><h1>VDOT Permanent SWM Basin &mdash; Design Report</h1>"
-           "<div class='s'>%s &middot; %s</div></div><div class='r'>Generated %s<br>Created by %s &middot; build %s</div></div>"
-           % ("".join(VDOT_LOGO_PNG_B64), E(p["basin_type"]), E(REF_MANUAL), gen_time, E(APP_AUTHOR), BUILD_DATE))
+           "<div class='s'>%s &middot; %s</div></div><div class='r'>Generated %s<br>Prepared by %s<br>Created by %s &middot; build %s</div></div>"
+           % ("".join(VDOT_LOGO_PNG_B64), E(p["basin_type"]), E(REF_MANUAL), gen_time, E(current_login()), E(APP_AUTHOR), BUILD_DATE))
     h.append(hdr)
     tiles = (("Top of embankment", "El. %.2f" % d.z_top), ("100-yr WSEL", "El. %.2f" % p["z_100"]),
              ("Freeboard", "%.2f ft" % (d.z_top - p["z_100"])), ("100-yr storage", "%.2f ac-ft" % (r["V_100"] / 43560.0)),
@@ -2959,7 +2974,7 @@ def calc_table_layout(d, basin_id=None, placed=None):
     foot = ["Concept-level design aid. Final design requires reservoir routing, seepage / slope-stability analysis, "
             "structural design and approval by VDOT / DEQ.",
             "DM = %s.  Elevations in ft; volumes in cf unless noted." % REF_MANUAL,
-            "Created by %s  \u00B7  Build %s  \u00B7  Placed %s" % (APP_AUTHOR, BUILD_DATE, placed)]
+            "Prepared by %s  \u00B7  Placed %s  \u00B7  Created by %s  \u00B7  Build %s" % (current_login(), placed, APP_AUTHOR, BUILD_DATE)]
     for i, f in enumerate(foot):
         for t in tbl_wrap(f, W - 2 * M, 0.75):
             L.text(M, y, t, 0.75, TBL["text"], "L", i == 2)

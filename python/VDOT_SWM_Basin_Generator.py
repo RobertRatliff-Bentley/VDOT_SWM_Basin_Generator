@@ -2624,7 +2624,7 @@ REPORT_CSS = (
     "th,td{border:1px solid #D0D7DE;padding:2px 6px;text-align:left;vertical-align:top}"
     "th{background:#003865;color:#fff;font-weight:600}tr:nth-child(even) td{background:#F8FAFC}"
     "td.n{text-align:right;white-space:nowrap}td.v{white-space:nowrap;font-weight:600;text-align:right}"
-    ".PASS{color:#1A7F37;font-weight:700}.WARN{color:#B57600;font-weight:700}.FAIL{color:#CF222E;font-weight:700}.INFO{color:#0969DA;font-weight:700}"
+    ".PASS{color:#1A7F37;font-weight:700}.WARN{color:#B57600;font-weight:700}.FAIL{color:#CF222E;font-weight:700}.INFO{color:#0969DA;font-weight:700}.fix{margin-top:3px;color:#57606A;font-size:92%}"
     "tr.mk td{background:#FFF4E8!important;font-weight:600}"
     ".fig{text-align:center;page-break-inside:avoid}.fig img{max-width:100%;max-height:6.2in;border:1px solid #C9D4E0}"
     ".cap{font-size:8pt;color:#57606A;margin-top:2px}.pb{page-break-before:always}"
@@ -2675,7 +2675,9 @@ def report_html(d, img_plan, img_sect, img_tbl, gen_time):
     h.append("<div class='pb'></div><h2>VDOT compliance checks</h2><table><tr><th style='width:7%'>Status</th><th style='width:22%'>Criterion</th>"
              "<th>Result</th><th style='width:16%'>Reference</th></tr>")
     for s, t, de, rf in d.checks:
-        h.append("<tr><td class='%s'>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (s, s, E(t), E(de), E(rf)))
+        adv = check_advice(t, s)
+        h.append("<tr><td class='%s'>%s</td><td>%s</td><td>%s%s</td><td>%s</td></tr>" % (
+            s, s, E(t), E(de), ("<div class='fix'><b>How to fix:</b> %s</div>" % E(adv)) if adv else "", E(rf)))
     h.append("</table>")
 
     # stage-storage
@@ -3853,6 +3855,132 @@ def check_key(title):
         if title.startswith(pre):
             return key
     return None
+
+
+# Plain-language "how to fix" guidance for every check that can WARN or FAIL. Keyed by check title;
+# (title, status) entries override the title entry for that status. Kept ASCII so the VBA port matches.
+CHECK_ADVICE = {
+    "Ground coverage":
+        "Part of the grading falls outside the contour data, so the ground there is estimated. Increase the AOI buffer "
+        "and pick the AOI shape again, draw a larger AOI shape, add contours or a terrain model that cover the area, "
+        "or move / shrink the basin so it stays on surveyed ground.",
+    "Area of interest":
+        "The basin's grading limits (red toe of slope) and outlet run past the AOI shape you picked. Draw a larger "
+        "closed shape that encloses the whole basin including its side slopes and outlet, then pick it again with "
+        "'Centre in shape, align to long axis' ticked; or reduce the bottom length / width. If the shape only marks "
+        "the site, this warning can be ignored - it does not change the design.",
+    "Existing ground source":
+        "Contours were selected but none were read. Click 'Pick AOI Shape & Read Contours' and pick a closed shape "
+        "over the contour linework, check 'Contour level contains' matches your contour level names (default CONT), "
+        "or set Ground source to the planar (typed) values.",
+    "Stage order":
+        "Elevations must rise in this order: floor (or permanent pool) < WQ WSEL <= design WSEL < 100-yr WSEL < top "
+        "of embankment. Correct the elevation named in the result - usually raise the 100-yr WSEL or lower the bottom "
+        "elevation - or set Top El. override to 0 (auto).",
+    "Embankment freeboard":
+        "Raise the top of embankment to at least the 100-yr WSEL + 1.0 ft (2.0 ft with no emergency spillway): set "
+        "Top El. override to 0 (auto). Alternatively provide an emergency spillway or add storage to lower the 100-yr WSEL.",
+    ("Interior side slope", WARN):
+        "Slopes steeper than 3H:1V are accepted only with documented geotechnical / structural approval. Flatten the "
+        "Interior slope to 3H:1V or flatter, or keep the approval on file.",
+    ("Interior side slope", FAIL):
+        "Flatten the Interior slope to 3H:1V or flatter. 2H:1V is the absolute limit and needs documented "
+        "geotechnical / structural approval (tick the approval box).",
+    ("Exterior side slope", WARN):
+        "Slopes steeper than 3H:1V are accepted only with documented geotechnical / structural approval. Flatten the "
+        "Exterior slope to 3H:1V or flatter, or keep the approval on file.",
+    ("Exterior side slope", FAIL):
+        "Flatten the Exterior slope to 3H:1V or flatter. 2H:1V is the absolute limit and needs documented "
+        "geotechnical / structural approval (tick the approval box).",
+    "Corner radius":
+        "The requested Floor corner radius does not fit the basin floor. Reduce it to the value shown or increase "
+        "the bottom length / width.",
+    "Embankment top width":
+        "Set the embankment Top width to 10 ft or more.",
+    "Length : width ratio":
+        "Make the flow path longer: increase the Bottom length (L), reduce the Bottom width at outlet, or lower the "
+        "Inlet / outlet width ratio (wedge shape, wider at the outlet). At least 2:1 is required, 3:1 is desirable.",
+    "Dry basin bottom slope":
+        "Set the Bottom slope between 0.5% and 2%.",
+    "Depth to primary outflow":
+        "Lower the Riser crest El. to no more than 3 ft above the basin bottom (or permanent pool). If more depth is "
+        "needed, provide a safety bench and show safety fencing on the plans.",
+    "Ponded depths":
+        "Ponding is deeper than desirable (about 2 ft for WQ, 4 ft for the design storm). Enlarge the basin footprint "
+        "(length / width) or flatten the side slopes so the same volume is stored shallower, then update the WSELs "
+        "from the routing.",
+    "Safety bench":
+        "The 100-yr ponding is deeper than 3 ft. Tick 'Provide safety bench (ledge)' and set the Bench elevation "
+        "between the floor and the top of embankment, or flatten the interior slope to 4H:1V and show fencing.",
+    "Embankment seepage design":
+        "The embankment is over 15 ft high or holds a permanent pool. Design it with seepage controls (filter "
+        "diaphragm, cutoff trench) or as a zoned embankment per DEQ, reviewed by a geotechnical engineer. For a dry "
+        "basin, lowering the embankment to 15 ft or less clears this warning.",
+    "Embankment / foundation soils":
+        "Confirm in the geotechnical report that fill and foundation soils are ML or CL (AASHTO A-4 or finer), then "
+        "tick the soils verified box. Otherwise undercut at least 4 ft and replace, or use a liner / membrane trench.",
+    "Cutoff / core trench":
+        "Tick 'Provide cutoff trench under the embankment centreline' and set the Trench depth to at least 4 ft.",
+    "Seepage & slope stability analysis":
+        "Have a seepage and slope-stability analysis done (FS of 1.5 or more for normal pool and rapid drawdown), "
+        "then tick 'Seepage & slope stability analysis complete'.",
+    "Auxiliary spillway crest":
+        "Raise the emergency spillway crest to at least the design-storm WSEL + 1 ft: set Crest El. override to 0 (auto).",
+    "Auxiliary spillway head":
+        "The 100-yr WSEL must be above the emergency spillway crest. Set Crest El. override to 0 (auto) or check the "
+        "100-yr WSEL.",
+    "Auxiliary spillway width":
+        "Widen the emergency spillway to the required width shown: set Bottom width override to 0 (auto) or enter a "
+        "larger width. More head (higher top of embankment) also reduces the width needed.",
+    "100-yr conveyance (no overtopping)":
+        "The principal and emergency spillways together must pass the 100-yr flow without overtopping. Set the "
+        "spillway Bottom width override to 0 (auto), enlarge the barrel Inside diameter, or raise the top of embankment.",
+    ("Spillway in natural ground", WARN):
+        "The spillway control section is on fill but has a non-erodible lining. Preferably move it into natural "
+        "ground (change Location / Offset along side - 'Suggest fixes' finds spots in cut); otherwise detail the "
+        "armoured lining on the plans.",
+    ("Spillway in natural ground", FAIL):
+        "The spillway is on fill with a vegetated lining. Move it into natural ground (change Location / Offset along "
+        "side - 'Suggest fixes' finds spots in cut) or change the Lining to riprap / concrete.",
+    "Spillway fits embankment side":
+        "The spillway notch runs onto the rounded corners. Move the Offset along side closer to 0, narrow the "
+        "spillway, put it on the longer side, or lengthen the basin.",
+    "Principal spillway (no auxiliary)":
+        "With no emergency spillway the riser and barrel must pass the 100-yr flow at 50% clogged. Tick 'Provide "
+        "emergency spillway', or enlarge the barrel Inside diameter and riser.",
+    "Riser crest":
+        "Set the Riser crest El. between the WQ WSEL and the design-storm WSEL.",
+    "Trash rack (Std. SWM-DR)":
+        "Tick 'Trash rack (WQ orifice cage + riser top rack)' for the circular riser.",
+    "Barrel pipe material":
+        "Use reinforced concrete pipe (RCP) with rubber gasket joints for the barrel through the embankment.",
+    "Concrete cradle":
+        "Tick 'Full-length concrete cradle (Std. SWM-DR)' under the barrel.",
+    "Anti-seep collars":
+        "Set Number of collars to 0 (auto) or enter at least the required number shown.",
+    "Barrel invert at riser":
+        "Set the barrel Invert at riser at or below the basin outlet floor so the riser drains completely.",
+    "Barrel outlet":
+        "The barrel outlet is above existing ground. Lower the Invert at riser, steepen the barrel Slope, or move the "
+        "outlet to lower ground.",
+    "Riser flotation":
+        "Riser buoyancy safety factor is under 1.25. Increase the Base slab projection or Base slab thickness, or "
+        "anchor the riser per the structural design.",
+    "WQV drawdown time":
+        "The water-quality volume drains in under 30 hours. Reduce the WQ orifice diameter.",
+    "Permanent pool depth":
+        "Lower the Permanent pool El. to no more than 3 ft above the floor (or raise the floor), and provide a drain valve.",
+    "Sediment forebay":
+        "Tick 'Sediment forebay (stone berm at inlet end)'. If it is already on, raise the Forebay berm height until "
+        "it holds the target volume shown.",
+}
+
+
+def check_advice(title, status):
+    """How-to-fix guidance for a WARN / FAIL check, or '' for PASS / INFO and unknown titles."""
+    if status not in (WARN, FAIL):
+        return ""
+    return CHECK_ADVICE.get((title, status)) or CHECK_ADVICE.get(title, "")
 
 
 def stage_conflicts(vals, z_out, z_top):
@@ -5712,20 +5840,25 @@ class MainWindow(QWidget):
             head = ("<a href='chk:%d' style='color:%s; font-weight:600; text-decoration:none;'>%s \u203A</a>" % (i, tc("#F0F6FC"), title)
                     if key else "<span style='color:%s; font-weight:600;'>%s</span>" % (tc("#F0F6FC"), title))
             fix = ""
+            adv = check_advice(title, s)
+            if adv:
+                fix = ("<br><span style='color:%s;'><b>How to fix:</b> %s</span>"
+                       % (tc("#E3B341" if s == WARN else "#FF7B72"),
+                          adv.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")))
             if s in (FAIL, WARN):
                 fx = self._fixes.get(title)
                 if fx is None:
-                    fix = "<br><a href='fix:%d' style='color:%s;'>\U0001F527 Suggest fixes</a>" % (i, link)
+                    fix += "<br><a href='fix:%d' style='color:%s;'>\U0001F527 Suggest fixes</a>" % (i, link)
                 elif not fx:
-                    fix = "<br><span style='color:%s;'>No automatic fix found - adjust the input manually.</span>" % tc("#8B949E")
+                    fix += "<br><span style='color:%s;'>No automatic fix found - adjust the input manually.</span>" % tc("#8B949E")
                 else:
                     rows = []
                     for j, (label, ch, st2) in enumerate(fx):
                         c2 = tc(STATUS_COLORS[st2][0])
                         rows.append("&nbsp;&nbsp;<a href='apply:%d:%d' style='color:%s; font-weight:600;'>Apply</a> &nbsp;%s "
                                     "<span style='color:%s; font-size:8.5pt;'>(\u2192 %s)</span>" % (i, j, link, label, c2, st2))
-                    fix = ("<br><span style='color:%s; font-size:8.5pt;'>Suggested fixes (verified):</span><br>" % tc("#8B949E")
-                           + "<br>".join(rows))
+                    fix += ("<br><span style='color:%s; font-size:8.5pt;'>Suggested fixes (verified):</span><br>" % tc("#8B949E")
+                            + "<br>".join(rows))
             html.append(
                 "<table width='100%%' cellspacing='0' cellpadding='6' style='background:%s; margin-bottom:6px; border-left:3px solid %s;'>"
                 "<tr><td width='58' valign='top'><span style='color:%s; font-weight:700;'>%s</span></td>"

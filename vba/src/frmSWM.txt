@@ -1643,12 +1643,12 @@ Private Sub LayoutComp()
     c2 = (pw - 8) - c0 - c1 - c3 - 18
     If c2 < 60 Then c2 = 60
     PlaceHdrs lblCompHdr, Array(c0, c1, c2, c3 + 18), 4, y0
-    lh = ph - (y0 + 18) - 4 - 64 - 30 - 92
+    lh = ph - (y0 + 18) - 4 - 126 - 30 - 92
     If lh < 50 Then lh = 50
     lstComp.Left = 4: lstComp.Top = y0 + 18: lstComp.Width = pw - 8: lstComp.Height = lh
     lstComp.ColumnWidths = CStr(CLng(c0)) & " pt;" & CStr(CLng(c1)) & " pt;" & CStr(CLng(c2)) & " pt;" & CStr(CLng(c3)) & " pt"
-    lblCompDetail.Left = 4: lblCompDetail.Top = y0 + 18 + lh + 4: lblCompDetail.Width = pw - 8: lblCompDetail.Height = 62
-    btnFixSug.Left = 4: btnFixSug.Top = lblCompDetail.Top + 64
+    lblCompDetail.Left = 4: lblCompDetail.Top = y0 + 18 + lh + 4:     lblCompDetail.Width = pw - 8: lblCompDetail.Height = 124
+        btnFixSug.Left = 4: btnFixSug.Top = lblCompDetail.Top + 126
     btnFixAll.Left = btnFixSug.Left + btnFixSug.Width + 6: btnFixAll.Top = btnFixSug.Top
     btnFixApply.Left = pw - 4 - btnFixApply.Width: btnFixApply.Top = btnFixSug.Top
     lstFix.Left = 4: lstFix.Top = btnFixSug.Top + 25: lstFix.Width = pw - 8: lstFix.Height = 62
@@ -2478,7 +2478,7 @@ Private Sub JumpToKey(ByVal key As String)
 End Sub
 
 Private Sub CompSelect()
-    Dim i As Long, c As Variant
+    Dim i As Long, c As Variant, adv As String
     i = lstComp.ListIndex
     If i < 0 Or i >= mCompRows.Count Then
         mCompSt = ""
@@ -2487,6 +2487,8 @@ Private Sub CompSelect()
         c = mCompRows.Item(i + 1)
         mCompSt = CStr(c(0))
         lblCompDetail.Caption = CStr(c(0)) & "   " & CStr(c(1)) & vbLf & CStr(c(2)) & vbLf & CStr(c(3))
+        adv = modFix.CheckAdvice(CStr(c(1)), CStr(c(0)))
+        If Len(adv) > 0 Then lblCompDetail.Caption = lblCompDetail.Caption & vbLf & "How to fix: " & adv
     End If
     ApplyRole lblCompDetail, "compdetail", ""
     FixRefresh

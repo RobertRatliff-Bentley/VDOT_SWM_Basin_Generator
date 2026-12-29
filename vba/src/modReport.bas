@@ -375,7 +375,7 @@ Private Function ReportCss() As String
     c = c & "th,td{border:1px solid #D0D7DE;padding:2px 6px;text-align:left;vertical-align:top}"
     c = c & "th{background:#003865;color:#fff;font-weight:600}tr:nth-child(even) td{background:#F8FAFC}"
     c = c & "td.n{text-align:right;white-space:nowrap}td.v{white-space:nowrap;font-weight:600;text-align:right}"
-    c = c & ".PASS{color:#1A7F37;font-weight:700}.WARN{color:#B57600;font-weight:700}.FAIL{color:#CF222E;font-weight:700}.INFO{color:#0969DA;font-weight:700}"
+    c = c & ".PASS{color:#1A7F37;font-weight:700}.WARN{color:#B57600;font-weight:700}.FAIL{color:#CF222E;font-weight:700}.INFO{color:#0969DA;font-weight:700}.fix{margin-top:3px;color:#57606A;font-size:92%}"
     c = c & "tr.mk td{background:#FFF4E8!important;font-weight:600}"
     c = c & ".fig{text-align:center;page-break-inside:avoid}.fig img{max-width:100%;max-height:6.2in;border:1px solid #C9D4E0}"
     c = c & ".cap{font-size:8pt;color:#57606A;margin-top:2px}.pb{page-break-before:always}"
@@ -392,7 +392,7 @@ End Function
 
 Public Function ReportHtml(d As clsBasinDesign, ByVal imgPlan As String, ByVal imgSect As String, ByVal imgTbl As String, _
                            ByVal genTime As String) As String
-    Dim sts As Variant, cols As Variant, i As Long, n As Long, c As Variant, s As String, rw As Variant
+    Dim sts As Variant, cols As Variant, i As Long, n As Long, c As Variant, s As String, rw As Variant, adv As String
     Dim tiles As Variant, sec As Variant, marks As Object, mk As String, ks() As String, k As Variant
     Dim j As Long, tmp As String, half As Long, a As String, b As String, ss As Object
     ReDim mBuf(0 To 255)
@@ -450,7 +450,9 @@ Public Function ReportHtml(d As clsBasinDesign, ByVal imgPlan As String, ByVal i
     Ap "<div class='pb'></div><h2>VDOT compliance checks</h2><table><tr><th style='width:7%'>Status</th><th style='width:22%'>Criterion</th>" & _
        "<th>Result</th><th style='width:16%'>Reference</th></tr>"
     For Each c In d.Checks
-        Ap "<tr><td class='" & c(0) & "'>" & c(0) & "</td><td>" & Esc(CStr(c(1))) & "</td><td>" & Esc(CStr(c(2))) & "</td><td>" & Esc(CStr(c(3))) & "</td></tr>"
+        adv = modFix.CheckAdvice(CStr(c(1)), CStr(c(0)))
+        If Len(adv) > 0 Then adv = "<div class='fix'><b>How to fix:</b> " & Esc(adv) & "</div>"
+        Ap "<tr><td class='" & c(0) & "'>" & c(0) & "</td><td>" & Esc(CStr(c(1))) & "</td><td>" & Esc(CStr(c(2))) & adv & "</td><td>" & Esc(CStr(c(3))) & "</td></tr>"
     Next c
     Ap "</table>"
 

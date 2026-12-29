@@ -1015,7 +1015,7 @@ Private Sub pvPlan(d As clsBasinDesign, ByVal dims As Boolean)
     End If
 
     ' ---- basin footprint
-    pvPolyL toe, True, pvTA("#6E7681", 255), 1#, 1, True, pvArgb(60, 104, 150, 72)
+    pvPolyL toe, True, pvArgb(255, 255, 0, 0), 1.5, 1, True, pvArgb(60, 104, 150, 72)
     pvPolyL crestOut, True, pvTA("#7EE787", 255), 1.5, 0, True, pvArgb(110, 104, 150, 72)
     pvPolyL rTopIn, True, pvTA("#7EE787", 255), 1.5, 0, True, pvArgb(120, 176, 150, 104)
     If CBool(d.has_bench) Then

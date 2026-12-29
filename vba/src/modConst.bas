@@ -45,6 +45,7 @@ Public Const LV_Q100 As String = "HYD_SWM_WATER_Q100"
 Public Const LV_SHEET As String = "HYD_SWM_SHEET"
 Public Const LV_SHEET_GRID As String = "HYD_SWM_SHEET_GRID"
 Public Const LV_ORIGIN As String = "HYD_SWM_ORIGIN"
+Public Const LV_LIMIT As String = "HYD_SWM_GRADING_LIMITS"
 
 ' Array(Array(r, g, b), weight, purpose) for a HYD_SWM level, or Empty
 Public Function SWM_LEVEL_SPEC(ByVal nm As String) As Variant
@@ -61,6 +62,7 @@ Public Function SWM_LEVEL_SPEC(ByVal nm As String) As Variant
         Case LV_DES: SWM_LEVEL_SPEC = Array(Array(70, 150, 220), 1, "Design-storm water surface")
         Case LV_Q100: SWM_LEVEL_SPEC = Array(Array(35, 95, 200), 1, "100-yr water surface")
         Case LV_ORIGIN: SWM_LEVEL_SPEC = Array(Array(230, 0, 230), 2, "Basin origin symbol (insertion point, local X/Y/Z axes)")
+        Case LV_LIMIT: SWM_LEVEL_SPEC = Array(Array(255, 0, 0), 1, "Grading limits (toe of slope / daylight line), red")
         Case LV_SHEET: SWM_LEVEL_SPEC = Array(0, 1, "Plan sheet border, frames, titles, data table, notes, scale bars")
         Case LV_SHEET_GRID: SWM_LEVEL_SPEC = Array(Array(170, 170, 170), 0, "Plan sheet section grid and grid labels")
         Case Else: SWM_LEVEL_SPEC = Empty

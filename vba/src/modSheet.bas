@@ -974,7 +974,7 @@ Private Sub ShPlanFeatures()
     Dim baseX As Double, baseY As Double, notX As Double, notY As Double, toe As Variant, v As Variant
     Dim txa As Double, txb As Double, tya As Double, tyb As Double, cut As Variant, e As Variant, lab As String
     Dim dvx As Double, dvy As Double, tX_ As Double, tY_ As Double, dA As Variant, dB As Variant
-    PlanPl mD.toe, 1, 3, LV_PROP, True
+    PlanPl mD.toe, 1, 3, LV_LIMIT, True
     PlanPl mD.crest_out, 3, 0, LV_EMB, True
     PlanPl mD.R_top_in, 3, 0, LV_EMB, True
     ' forebay berm
@@ -1539,7 +1539,7 @@ Private Sub ShTable()
     ly = MinD(y - 0.45, 12.4)
     sb.tx TX0, ly, "LEGEND", 0.11, 0, "LM", "", "b"
     leg = Array(Array(LV_EXIST, 1, 2, "EXISTING CONTOUR"), Array(LV_PROP, 1, 0, "PROPOSED CONTOUR"), _
-                Array(LV_PROP, 1, 3, "GRADING LIMITS"), Array(LV_EMB, 3, 0, "TOP OF EMBANKMENT"), _
+                Array(LV_LIMIT, 1, 3, "GRADING LIMITS"), Array(LV_EMB, 3, 0, "TOP OF EMBANKMENT"), _
                 Array(LV_SHEET, 2, 4, "SECTION CUT LINE"), Array(SHEET_WATER, 1, 0, "WATER SURFACE ELEV."))
     For i = 0 To UBound(leg)
         yy = ly - 0.3 - i * 0.26
@@ -1589,6 +1589,7 @@ Private Function SvgCol(ByVal layer As String) As String
         Case LV_EXIST: SvgCol = "#7a7a7a"
         Case LV_SHEET_GRID: SvgCol = "#c4c4c4"
         Case SHEET_WATER: SvgCol = "#1f5fbf"
+        Case LV_LIMIT: SvgCol = "#ff0000"
         Case Else: SvgCol = "#000000"
     End Select
 End Function

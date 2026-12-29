@@ -882,6 +882,7 @@ LV_POOL, LV_WQ = "HYD_SWM_WATER_POOL", "HYD_SWM_WATER_WQ"
 LV_DES, LV_Q100 = "HYD_SWM_WATER_DESIGN", "HYD_SWM_WATER_Q100"
 LV_SHEET, LV_SHEET_GRID = "HYD_SWM_SHEET", "HYD_SWM_SHEET_GRID"
 LV_ORIGIN = "HYD_SWM_ORIGIN"
+LV_LIMIT = "HYD_SWM_GRADING_LIMITS"
 # rgb tuple, or an int = color-table index (0 = white on black / black on white backgrounds)
 SWM_LEVELS = {
     LV_SHEET: (0, 1, "Plan sheet border, frames, titles, data table, notes, scale bars"),
@@ -898,6 +899,7 @@ SWM_LEVELS = {
     LV_DES: ((70, 150, 220), 1, "Design-storm water surface"),
     LV_Q100: ((35, 95, 200), 1, "100-yr water surface"),
     LV_ORIGIN: ((230, 0, 230), 2, "Basin origin symbol (insertion point, local X/Y/Z axes)"),
+    LV_LIMIT: ((255, 0, 0), 1, "Grading limits (toe of slope / daylight line), red"),
 }
 # Component key (MeshPart.level) -> HYD_SWM level actually used in the design file
 COMP_LEVEL = {
@@ -4334,7 +4336,7 @@ class PreviewWidget(QWidget):
                 qp.drawPolyline(QPolygonF([f(q[0], q[1]) for q in loc]))
             if aoi_l:
                 self._poly(qp, f, aoi_l, QPen(QColor(tc("#39C5CF")), 1.5, Qt.DashLine))
-        self._poly(qp, f, d.toe, QPen(QColor(tc("#6E7681")), 1, Qt.DashLine), QBrush(QColor(104, 150, 72, 60)))
+        self._poly(qp, f, d.toe, QPen(QColor(255, 0, 0), 1.5, Qt.DashLine), QBrush(QColor(104, 150, 72, 60)))
         self._poly(qp, f, d.crest_out, QPen(QColor(tc("#7EE787")), 1.5), QBrush(QColor(104, 150, 72, 110)))
         self._poly(qp, f, d.R_top_in, QPen(QColor(tc("#7EE787")), 1.5), QBrush(QColor(176, 150, 104, 120)))
         if d.has_bench:
@@ -6378,7 +6380,7 @@ PLAN_SCALES = [10, 20, 25, 30, 40, 50, 60, 100, 150, 200, 300, 400, 500]
 SECT_SCALES = [5, 10, 20, 25, 30, 40, 50, 60, 100, 150, 200, 300, 400, 500]
 VERT_SCALES = [1, 2, 5, 10, 20, 50]
 SHEET_WATER = "WATER"                           # pseudo layer: blue in the PDF, HYD_SWM_TEXT in the DGN
-SHEET_SVG_COL = {LV_EXIST: "#7a7a7a", LV_SHEET_GRID: "#c4c4c4", SHEET_WATER: "#1f5fbf"}
+SHEET_SVG_COL = {LV_EXIST: "#7a7a7a", LV_SHEET_GRID: "#c4c4c4", SHEET_WATER: "#1f5fbf", LV_LIMIT: "#ff0000"}
 SHEET_DASH = {1: "0.02 0.04", 2: "0.12 0.06", 3: "0.25 0.08", 4: "0.15 0.05 0.02 0.05"}
 SHEET_NOTES = [
     "THE CONTRACTOR SHALL PROVIDE 'AS-BUILT' DRAWINGS OF ALL STORMWATER MANAGEMENT FACILITIES. THE 'AS-BUILT' DRAWINGS SHALL SHOW "
@@ -6922,7 +6924,7 @@ def build_plan_sheet(d, info=None):
         sb.tx(X, Y, t, 0.075, TA(ang), "CM", LV_PROP, occupy=False)
 
     # grading limits, embankment crest
-    plan_pl(d.toe, 1, 3, LV_PROP, True)
+    plan_pl(d.toe, 1, 3, LV_LIMIT, True)
     plan_pl(d.crest_out, 3, 0, LV_EMB, True)
     plan_pl(d.R_top_in, 3, 0, LV_EMB, True)
 
@@ -7284,7 +7286,7 @@ def build_plan_sheet(d, info=None):
     # legend
     ly = min(y - 0.45, 12.4)
     sb.tx(TX0, ly, "LEGEND", 0.11, 0, "LM", font="b")
-    leg = [(LV_EXIST, 1, 2, "EXISTING CONTOUR"), (LV_PROP, 1, 0, "PROPOSED CONTOUR"), (LV_PROP, 1, 3, "GRADING LIMITS"),
+    leg = [(LV_EXIST, 1, 2, "EXISTING CONTOUR"), (LV_PROP, 1, 0, "PROPOSED CONTOUR"), (LV_LIMIT, 1, 3, "GRADING LIMITS"),
            (LV_EMB, 3, 0, "TOP OF EMBANKMENT"), (LV_SHEET, 2, 4, "SECTION CUT LINE"), (SHEET_WATER, 1, 0, "WATER SURFACE ELEV.")]
     for i, (lay, w_, st_, s) in enumerate(leg):
         yy = ly - 0.3 - i * 0.26

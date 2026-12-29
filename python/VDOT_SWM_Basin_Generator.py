@@ -2644,7 +2644,33 @@ REPORT_CSS = (
     ".fig{text-align:center;page-break-inside:avoid}.fig img{max-width:100%;max-height:6.2in;border:1px solid #C9D4E0}"
     ".cap{font-size:8pt;color:#57606A;margin-top:2px}.pb{page-break-before:always}"
     ".cols{display:flex;gap:12px}.cols>div{flex:1;min-width:0}"
-    ".foot{margin-top:10px;font-size:7.5pt;color:#7D8792;border-top:1px solid #C9D4E0;padding-top:4px}")
+    ".foot{margin-top:10px;font-size:7.5pt;color:#7D8792;border-top:1px solid #C9D4E0;padding-top:4px}"
+    ".pw{position:relative;display:inline-block;max-width:100%}.pw img{display:block}"
+    ".na{position:absolute;top:6px;right:6px;width:0.62in;height:0.62in}")
+
+
+def _fmt_rot(rot):
+    s = ("%.2f" % float(rot)).rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
+
+
+def report_north_svg(rot):
+    """North arrow for the report plan figure. The plan is drawn in local basin axes (+X right, +Y up)
+    with local +X turned rot degrees CCW from east, so true north is 'up' turned rot degrees clockwise."""
+    a = math.radians(float(rot))
+    dx, dy = math.sin(a), -math.cos(a)
+    px, py = -dy, dx
+
+    def P(t, w=0.0):
+        return "%.2f,%.2f" % (dx * t + px * w, dy * t + py * w)
+    return ("<svg class='na' viewBox='-30 -30 60 60' xmlns='http://www.w3.org/2000/svg'>"
+            "<circle r='29' fill='#FFFFFF' fill-opacity='0.85' stroke='#C9D4E0' stroke-width='1'/>"
+            "<circle r='17' fill='none' stroke='#57606A' stroke-width='0.8'/>"
+            "<polygon points='%s %s %s' fill='#1F2328' stroke='#1F2328' stroke-width='0.8' stroke-linejoin='round'/>"
+            "<polygon points='%s %s %s' fill='#FFFFFF' stroke='#1F2328' stroke-width='0.8' stroke-linejoin='round'/>"
+            "<text x='%.2f' y='%.2f' text-anchor='middle' dominant-baseline='central' font-family='Segoe UI,Arial,sans-serif' "
+            "font-size='10' font-weight='700' fill='#1F2328'>N</text></svg>"
+            % (P(15), P(-11, 7), P(-5), P(15), P(-11, -7), P(-5), dx * 23.5, dy * 23.5))
 
 
 def report_html(d, img_plan, img_sect, img_tbl, gen_time):
@@ -2665,8 +2691,9 @@ def report_html(d, img_plan, img_sect, img_tbl, gen_time):
     h.append("<h2>Compliance status " + "".join("<span class='cnt' style='background:%s'>%d %s</span>" % (ccol[s], n, s) for s, n in cnt) + "</h2>")
 
     # page 1: plan with dimensions + dimensions / summary
-    h.append("<div class='fig'><img src='%s' style='max-height:5.2in'><div class='cap'>Figure 1 &ndash; Plan view with overall, top-of-embankment and bottom dimensions "
-             "(local basin axes, flow left to right)</div></div>" % img_plan)
+    h.append("<div class='fig'><div class='pw'><img src='%s' style='max-height:5.2in'>%s</div><div class='cap'>Figure 1 &ndash; Plan view with overall, top-of-embankment and bottom dimensions "
+             "(local basin axes, flow left to right; north arrow points to true north, flow axis rotation %s&deg;)</div></div>"
+             % (img_plan, report_north_svg(p["rotation"]), _fmt_rot(p["rotation"])))
     h.append("<div class='pb'></div><div class='fig'><img src='%s'><div class='cap'>Figure 2 &ndash; Section along the basin axis through the "
              "riser and barrel (vertical exaggeration)</div></div>" % img_sect)
     h.append("<div class='cols'><div><h2>Dimensions</h2><table><tr><th>Dimension</th><th>Length (ft)</th><th>Width (ft)</th></tr>")

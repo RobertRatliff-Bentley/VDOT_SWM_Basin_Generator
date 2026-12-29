@@ -381,7 +381,43 @@ Private Function ReportCss() As String
     c = c & ".cap{font-size:8pt;color:#57606A;margin-top:2px}.pb{page-break-before:always}"
     c = c & ".cols{display:flex;gap:12px}.cols>div{flex:1;min-width:0}"
     c = c & ".foot{margin-top:10px;font-size:7.5pt;color:#7D8792;border-top:1px solid #C9D4E0;padding-top:4px}"
+    c = c & ".pw{position:relative;display:inline-block;max-width:100%}.pw img{display:block}"
+    c = c & ".na{position:absolute;top:6px;right:6px;width:0.62in;height:0.62in}"
     ReportCss = c
+End Function
+
+' Python _fmt_rot: rotation in degrees without trailing zeros.
+Private Function FmtRot(ByVal rot As Double) As String
+    Dim s As String
+    s = F(rot, 2)
+    If InStr(s, ".") > 0 Then
+        Do While VBA.Right$(s, 1) = "0": s = VBA.Left$(s, Len(s) - 1): Loop
+        If VBA.Right$(s, 1) = "." Then s = VBA.Left$(s, Len(s) - 1)
+    End If
+    If s = "-0" Or Len(s) = 0 Then s = "0"
+    FmtRot = s
+End Function
+
+' Python report_north_svg: north arrow for the report plan figure. The plan is drawn in local basin axes
+' (+X right, +Y up) with local +X turned rot degrees CCW from east, so true north is 'up' turned rot degrees clockwise.
+Private Function NorthSvg(ByVal rot As Double) As String
+    Dim a As Double, dx As Double, dy As Double, s As String
+    a = rot * 3.14159265358979 / 180#
+    dx = Sin(a): dy = -Cos(a)
+    s = "<svg class='na' viewBox='-30 -30 60 60' xmlns='http://www.w3.org/2000/svg'>" & _
+        "<circle r='29' fill='#FFFFFF' fill-opacity='0.85' stroke='#C9D4E0' stroke-width='1'/>" & _
+        "<circle r='17' fill='none' stroke='#57606A' stroke-width='0.8'/>"
+    s = s & "<polygon points='" & NaPt(dx, dy, 15, 0) & " " & NaPt(dx, dy, -11, 7) & " " & NaPt(dx, dy, -5, 0) & _
+        "' fill='#1F2328' stroke='#1F2328' stroke-width='0.8' stroke-linejoin='round'/>"
+    s = s & "<polygon points='" & NaPt(dx, dy, 15, 0) & " " & NaPt(dx, dy, -11, -7) & " " & NaPt(dx, dy, -5, 0) & _
+        "' fill='#FFFFFF' stroke='#1F2328' stroke-width='0.8' stroke-linejoin='round'/>"
+    s = s & "<text x='" & F(dx * 23.5, 2) & "' y='" & F(dy * 23.5, 2) & "' text-anchor='middle' dominant-baseline='central' " & _
+        "font-family='Segoe UI,Arial,sans-serif' font-size='10' font-weight='700' fill='#1F2328'>N</text></svg>"
+    NorthSvg = s
+End Function
+
+Private Function NaPt(ByVal dx As Double, ByVal dy As Double, ByVal t As Double, ByVal w As Double) As String
+    NaPt = F(dx * t - dy * w, 2) & "," & F(dy * t + dx * w, 2)
 End Function
 
 Private Function MarkOf(marks As Object, ByVal z As Double) As String
@@ -422,8 +458,9 @@ Public Function ReportHtml(d As clsBasinDesign, ByVal imgPlan As String, ByVal i
     Ap s & "</h2>"
 
     ' page 1: plan with dimensions + dimensions / summary
-    Ap "<div class='fig'><img src='" & imgPlan & "' style='max-height:5.2in'><div class='cap'>Figure 1 &ndash; Plan view with overall, top-of-embankment and bottom dimensions " & _
-       "(local basin axes, flow left to right)</div></div>"
+    Ap "<div class='fig'><div class='pw'><img src='" & imgPlan & "' style='max-height:5.2in'>" & NorthSvg(pd(d, "rotation")) & _
+       "</div><div class='cap'>Figure 1 &ndash; Plan view with overall, top-of-embankment and bottom dimensions " & _
+       "(local basin axes, flow left to right; north arrow points to true north, flow axis rotation " & FmtRot(pd(d, "rotation")) & "&deg;)</div></div>"
     Ap "<div class='pb'></div><div class='fig'><img src='" & imgSect & "'><div class='cap'>Figure 2 &ndash; Section along the basin axis through the " & _
        "riser and barrel (vertical exaggeration)</div></div>"
     Ap "<div class='cols'><div><h2>Dimensions</h2><table><tr><th>Dimension</th><th>Length (ft)</th><th>Width (ft)</th></tr>"
